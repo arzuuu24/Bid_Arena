@@ -136,6 +136,19 @@
       100% { transform: scale(1); opacity: 1; }
     }
     .bid-pop { animation: bidPop 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+
+    @keyframes stampSlam {
+      0% { transform: scale(1.38) rotate(-6deg); opacity: 0; }
+      55% { transform: scale(0.96) rotate(-2deg); opacity: 1; }
+      100% { transform: scale(1) rotate(0deg); opacity: 1; }
+    }
+    .stamp-slam { animation: stampSlam 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
+    @keyframes urgentPulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.45); }
+      50% { transform: scale(1.04); box-shadow: 0 0 18px 2px rgba(244, 63, 94, 0.35); }
+    }
+    .urgent-pulse { animation: urgentPulse 0.8s ease-in-out infinite; }
   </style>
 </head>
 <body class="min-h-[100dvh] flex flex-col">
@@ -339,6 +352,7 @@
     var KEY_CLIENT = 'ba_client_id_v1';
     var KEY_ACTIVE = 'ba_active_room_v1';
     var KEY_RECENT = 'ba_recent_rooms_v1';
+    var KEY_MUTED = 'ba_sound_muted_v1';
     var memStore = {};
 
     function sGet(key) {
@@ -360,6 +374,105 @@
       return cid;
     }
     var CLIENT_ID = getClientId();
+
+    /* =========================================================================
+       3B. WEB AUDIO SOUND ENGINE (Clock Ticks, Urgent Countdown, Bid & Gavel)
+       ========================================================================= */
+    var SoundFX = (function() {
+      var audioCtx = null;
+      var muted = sGet(KEY_MUTED) === '1';
+
+      function getCtx() {
+        try {
+          var Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return null;
+          if (!audioCtx) audioCtx = new Ctx();
+          return audioCtx;
+        } catch (e) { return null; }
+      }
+
+      function unlock() {
+        try {
+          var ctx = getCtx();
+          if (ctx && ctx.state === 'suspended') ctx.resume().catch(function() {});
+        } catch (e) {}
+      }
+
+      // Unlock Web Audio automatically on the player's first tap or keypress
+      document.addEventListener('pointerdown', unlock, { passive: true });
+      document.addEventListener('keydown', unlock, { passive: true });
+
+      function playTone(freq, endFreq, duration, volume, type, startDelay) {
+        if (muted) return;
+        try {
+          var ctx = getCtx();
+          if (!ctx) return;
+          if (ctx.state === 'suspended') ctx.resume().catch(function() {});
+          var now = ctx.currentTime + (startDelay || 0);
+          var osc = ctx.createOscillator();
+          var gain = ctx.createGain();
+          osc.type = type || 'sine';
+          osc.frequency.setValueAtTime(freq, now);
+          if (endFreq && endFreq !== freq) {
+            osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+          }
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(volume, now + 0.008);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + duration + 0.02);
+        } catch (e) {}
+      }
+
+      var tickToggle = false;
+      return {
+        isMuted: function() { return muted; },
+        unlock: unlock,
+        toggleMute: function() {
+          muted = !muted;
+          sSet(KEY_MUTED, muted ? '1' : '0');
+          if (!muted) {
+            unlock();
+            playTone(760, 760, 0.06, 0.07, 'triangle', 0);
+          }
+          return muted;
+        },
+        // Mechanical clock tick (soft alternating tick-tock; urgent high beep on final 3s)
+        tick: function(urgent) {
+          if (muted) return;
+          if (urgent) {
+            playTone(1120, 880, 0.075, 0.14, 'triangle', 0);
+          } else {
+            tickToggle = !tickToggle;
+            var f = tickToggle ? 820 : 660;
+            playTone(f, f * 0.72, 0.04, 0.075, 'triangle', 0);
+          }
+        },
+        // Crisp paddle chime when a new bid lands
+        bid: function() {
+          if (muted) return;
+          playTone(587, 587, 0.08, 0.08, 'sine', 0);
+          playTone(880, 880, 0.12, 0.08, 'sine', 0.055);
+        },
+        // Double gavel slam + bright chord when a player is SOLD
+        sold: function() {
+          if (muted) return;
+          playTone(165, 52, 0.18, 0.22, 'triangle', 0);
+          playTone(145, 48, 0.16, 0.18, 'triangle', 0.16);
+          playTone(523.25, 523.25, 0.34, 0.07, 'sine', 0.18);
+          playTone(659.25, 659.25, 0.36, 0.07, 'sine', 0.24);
+          playTone(783.99, 783.99, 0.42, 0.08, 'sine', 0.30);
+        },
+        // Low muted gavel thud when a player goes UNSOLD
+        unsold: function() {
+          if (muted) return;
+          playTone(190, 92, 0.26, 0.16, 'triangle', 0);
+          playTone(150, 74, 0.28, 0.10, 'sine', 0.14);
+        }
+      };
+    })();
 
     var StorageManager = {
       cleanup: function() {
@@ -734,7 +847,7 @@
        7. APP STATE & DEMO PRACTICE ROOMS
        ========================================================================= */
     var DEMO_ROOMS = [
-
+      
     ];
 
     var state = {
@@ -757,6 +870,8 @@
 
     var tickTimer = null;
     var aiTimer = null;
+    var advanceTimer = null;
+    var lastTickedSecond = null;
     var photoTimer = null;
 
     function isRoomHost(room) {
@@ -823,6 +938,7 @@
         highestTeamId: room.highestTeamId,
         timerEndAt: room.timerEndAt || 0,
         countdown: room.countdown,
+        lotResult: room.lotResult || null,
         teams: room.teams,
         queue: room.queue,
         messages: (room.messages || []).slice(-120)
@@ -1012,6 +1128,10 @@
     function applyRemoteSnapshot(snap) {
       var r = state.room;
       if (!r) return;
+      var prevBid = r.currentBid;
+      var prevBidder = r.highestTeamId;
+      var prevResultAt = r.lotResult ? r.lotResult.at : 0;
+
       r.league = snap.league;
       r.mode = snap.mode;
       r.privacy = snap.privacy;
@@ -1025,12 +1145,23 @@
       r.currentBid = snap.currentBid;
       r.highestTeamId = snap.highestTeamId;
       r.timerEndAt = snap.timerEndAt || 0;
+      r.lotResult = snap.lotResult || null;
       r.countdown = snap.timerEndAt && !snap.paused
         ? Math.max(0, Math.ceil((snap.timerEndAt - Date.now()) / 1000))
         : snap.countdown;
       r.teams = snap.teams || r.teams;
       r.queue = snap.queue || r.queue;
       r.messages = snap.messages || r.messages;
+
+      // Play synchronized sound effects for remote guests
+      if (r.lotResult && r.lotResult.at !== prevResultAt) {
+        lastTickedSecond = null;
+        if (r.lotResult.status === 'sold') SoundFX.sold();
+        else SoundFX.unsold();
+      } else if (!r.lotResult && r.highestTeamId && (r.currentBid !== prevBid || r.highestTeamId !== prevBidder)) {
+        lastTickedSecond = null;
+        SoundFX.bid();
+      }
 
       // Sync local ownership if Host confirmed our claim
       var mine = r.teams.find(function(t) { return t.ownerId === CLIENT_ID; });
@@ -1265,6 +1396,7 @@
         highestTeamId: null,
         timerEndAt: 0,
         countdown: Number(d.timerSec) || 10,
+        lotResult: null,
         teams: teams,
         queue: queue,
         messages: [],
@@ -1337,6 +1469,7 @@
         highestTeamId: snap.highestTeamId || null,
         timerEndAt: snap.timerEndAt || 0,
         countdown: snap.countdown || dbRow.timer_sec || 10,
+        lotResult: snap.lotResult || null,
         teams: teams,
         queue: snap.queue || buildAuctionQueue(dbRow.league, dbRow.mode),
         messages: snap.messages || [],
@@ -1407,46 +1540,57 @@
         highestTeamId: null,
         timerEndAt: 0,
         countdown: 10,
+        lotResult: null,
         teams: teams,
         queue: queue,
         messages: [],
         isLocalDemo: true
       };
-      addMsg(room, 'system', name + ' joined practice room ' + demo.code + (demo.full ? ' as Spectator (Room Full)' : ''));
+
+      addMsg(room, 'host', '★ Practice room ' + demo.code + ' ready (' + demo.league + ' · ' + modeLabel(demo.mode) + ')');
+      if (myTeamId) {
+        var myT = teams.find(function(t) { return t.id === myTeamId; });
+        if (myT) addMsg(room, 'system', name + ' selected ' + myT.name, myT);
+      } else {
+        addMsg(room, 'system', 'All franchises taken — ' + name + ' joined as Spectator');
+      }
+
       state.room = room;
-      state.league = demo.league;
+      state.league = room.league;
       state.view = demo.full ? 'arena' : 'lobby';
       StorageManager.saveActive(room);
-      showToast(demo.full ? 'Practice room is full — joined as Spectator.' : 'Joined practice room ' + demo.code + '!', 'blue');
+      if (state.view === 'arena') startAuctionLoops();
+      showToast(demo.full ? 'Room is full — joined ' + demo.code + ' as Spectator.' : 'Joined practice room ' + demo.code + '!', demo.full ? 'amber' : 'green');
       render();
     }
 
-    function hostProcessTeamClaim(teamId, userName, requesterId) {
+    function hostProcessTeamClaim(teamId, userName, clientId) {
       var r = state.room;
-      if (!r || r.status !== 'lobby') return;
+      if (!r || !isRoomHost(r) || r.status !== 'lobby') return;
       var target = r.teams.find(function(t) { return t.id === teamId; });
       if (!target) return;
-      if (target.owner && target.ownerId !== requesterId) return;
-
+      if (target.owner && target.ownerId !== clientId) {
+        return; // Already owned by another player or bot
+      }
+      // Release any previous franchise owned by this client
       r.teams.forEach(function(t) {
-        if (t.ownerId === requesterId) {
+        if (t.ownerId === clientId && t.id !== teamId) {
           t.owner = null;
           t.ownerId = null;
           t.isAI = false;
         }
       });
-      target.owner = userName;
-      target.ownerId = requesterId;
+      target.owner = userName || 'Guest';
+      target.ownerId = clientId;
       target.isAI = false;
-      if (requesterId === CLIENT_ID) {
+      if (clientId === CLIENT_ID) {
         r.myTeamId = target.id;
         r.myRole = 'owner';
       }
-      addMsg(r, 'system', userName + ' selected ' + target.name, target);
+      addMsg(r, 'system', (userName || 'Guest') + ' selected ' + target.name, target);
       StorageManager.saveActive(r);
       broadcastStateSync(r);
       persistRoomCloud(r);
-      trackRoomPresence(r);
       render();
     }
 
@@ -1455,20 +1599,105 @@
       if (!r || r.status !== 'lobby') return;
       var target = r.teams.find(function(t) { return t.id === teamId; });
       if (!target) return;
-      if (target.owner && target.ownerId !== CLIENT_ID) {
-        showToast(target.name + ' is already taken by ' + target.owner + '.', 'red');
+      if (target.ownerId === CLIENT_ID) {
+        showToast('You already own ' + target.name + '.', 'blue');
+        return;
+      }
+      if (target.owner) {
+        showToast(target.name + ' is already taken by ' + target.owner + '.', 'amber');
         return;
       }
       if (isRoomHost(r)) {
         hostProcessTeamClaim(teamId, r.myName, CLIENT_ID);
-      } else if (activeChannel) {
+        trackRoomPresence(r);
+        showToast('Selected ' + target.name + '!', 'green');
+        return;
+      }
+      if (activeChannel) {
         activeChannel.send({
           type: 'broadcast',
           event: 'claim_team',
           payload: { teamId: teamId, userName: r.myName, clientId: CLIENT_ID }
         });
-        showToast('Requesting ' + target.name + '...', 'blue');
+        showToast('Claiming ' + target.name + '...', 'blue');
+      } else {
+        showToast('Not connected to the room channel.', 'red');
       }
+    }
+
+    // Add 1, 2, or N bots into random open team slots (without filling the whole room)
+    function addBots(count) {
+      var r = state.room;
+      if (!r || !isRoomHost(r)) { showToast('Only the Host can add bots.', 'amber'); return; }
+      var open = shuffleArray(r.teams.filter(function(t) { return !t.owner; }));
+      if (!open.length) { showToast('All team slots are already filled.', 'amber'); return; }
+      var toAdd = open.slice(0, Math.max(1, Number(count) || 1));
+      var names = [];
+      toAdd.forEach(function(t) {
+        t.owner = 'AI ' + t.short;
+        t.ownerId = 'ai_' + t.id;
+        t.isAI = true;
+        names.push(t.short);
+      });
+      r.aiFill = true;
+      addMsg(r, 'host', '★ Host added ' + toAdd.length + ' bot' + (toAdd.length > 1 ? 's' : '') + ' (' + names.join(', ') + ')');
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      showToast('Added ' + toAdd.length + ' bot' + (toAdd.length > 1 ? 's' : '') + ': ' + names.join(', '), 'green');
+      render();
+    }
+
+    // Host toggle: turn a single specific empty team into a bot, or remove that bot
+    function toggleTeamBot(teamId) {
+      var r = state.room;
+      if (!r || !isRoomHost(r) || r.status !== 'lobby') return;
+      var t = r.teams.find(function(x) { return x.id === teamId; });
+      if (!t) return;
+      if (t.owner && !t.isAI) {
+        showToast(t.name + ' is owned by a human player.', 'amber');
+        return;
+      }
+      if (t.isAI) {
+        t.owner = null;
+        t.ownerId = null;
+        t.isAI = false;
+        addMsg(r, 'host', '★ Host removed bot from ' + t.short);
+        showToast('Removed bot from ' + t.short + '.', 'blue');
+      } else {
+        t.owner = 'AI ' + t.short;
+        t.ownerId = 'ai_' + t.id;
+        t.isAI = true;
+        r.aiFill = true;
+        addMsg(r, 'host', '★ Host added bot to ' + t.short, t);
+        showToast('Added AI bot to ' + t.short + '.', 'green');
+      }
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      render();
+    }
+
+    // Remove all bots at once so real friends can take those slots
+    function clearAllBots() {
+      var r = state.room;
+      if (!r || !isRoomHost(r) || r.status !== 'lobby') return;
+      var removed = 0;
+      r.teams.forEach(function(t) {
+        if (t.isAI) {
+          t.owner = null;
+          t.ownerId = null;
+          t.isAI = false;
+          removed++;
+        }
+      });
+      if (!removed) { showToast('No bots to remove.', 'blue'); return; }
+      addMsg(r, 'host', '★ Host removed all ' + removed + ' bot' + (removed > 1 ? 's' : ''));
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      showToast('Removed ' + removed + ' bot' + (removed > 1 ? 's' : '') + '.', 'blue');
+      render();
     }
 
     function fillEmptyWithAI() {
@@ -1483,6 +1712,8 @@
           count++;
         }
       });
+      if (!count) { showToast('All team slots are already filled.', 'amber'); return; }
+      r.aiFill = true;
       addMsg(r, 'host', '★ Host filled ' + count + ' empty team slots with AI bidders');
       StorageManager.saveActive(r);
       broadcastStateSync(r);
@@ -1499,7 +1730,7 @@
       StorageManager.saveActive(r);
       broadcastStateSync(r);
       persistRoomCloud(r);
-      if (r.aiFill && r.status === 'live' && !r.paused) scheduleAI();
+      if (r.aiFill && r.status === 'live' && !r.paused && !r.lotResult) scheduleAI();
       render();
     }
 
@@ -1507,7 +1738,8 @@
       var r = state.room;
       if (!r || !isRoomHost(r)) { showToast('Only the Host can change the Bid Timer.', 'amber'); return; }
       r.timerSec = Number(sec);
-      if (r.status === 'live' && !r.paused) {
+      lastTickedSecond = null;
+      if (r.status === 'live' && !r.paused && !r.lotResult) {
         r.timerEndAt = Date.now() + r.timerSec * 1000;
         r.countdown = r.timerSec;
       } else if (r.countdown > r.timerSec) {
@@ -1526,18 +1758,21 @@
         showToast('Only the Host can start the auction.', 'amber');
         return;
       }
-      if (r.aiFill && r.teams.filter(function(t) { return t.owner; }).length < 2) {
-        r.teams.forEach(function(t) {
-          if (!t.owner) { t.owner = 'AI ' + t.short; t.ownerId = 'ai_' + t.id; t.isAI = true; }
-        });
+      SoundFX.unlock();
+      // Do NOT auto-fill the entire room — only keep bots the Host explicitly added!
+      var taken = r.teams.filter(function(t) { return !!t.owner; }).length;
+      if (taken < 2) {
+        showToast('Starting with ' + taken + ' team. Use +1 Bot in Lobby anytime to add AI bidders.', 'amber');
       }
       r.status = 'live';
       r.paused = false;
+      r.lotResult = null;
       r.currentIndex = 0;
       r.currentBid = r.queue[0].base;
       r.highestTeamId = null;
       r.countdown = r.timerSec;
       r.timerEndAt = Date.now() + r.timerSec * 1000;
+      lastTickedSecond = null;
       addMsg(r, 'host', '★ Host ' + r.hostName + ' started the auction!');
       state.view = 'arena';
       state.arenaTab = 'activity';
@@ -1551,12 +1786,20 @@
     function togglePause() {
       var r = state.room;
       if (!r || r.status !== 'live' || !isRoomHost(r)) return;
+      SoundFX.unlock();
       r.paused = !r.paused;
       if (r.paused) {
+        if (advanceTimer) { clearTimeout(advanceTimer); advanceTimer = null; }
         r.countdown = r.timerEndAt ? Math.max(1, Math.ceil((r.timerEndAt - Date.now()) / 1000)) : r.countdown;
         r.timerEndAt = 0;
+        lastTickedSecond = null;
       } else {
+        if (r.lotResult) {
+          advanceToNextPlayer();
+          return;
+        }
         r.timerEndAt = Date.now() + Math.max(1, r.countdown) * 1000;
+        lastTickedSecond = null;
       }
       addMsg(r, 'host', r.paused ? '★ Host paused the auction' : '★ Host resumed the auction');
       StorageManager.saveActive(r);
@@ -1572,7 +1815,9 @@
       stopAuctionLoops();
       r.status = 'finished';
       r.paused = true;
+      r.lotResult = null;
       r.timerEndAt = 0;
+      lastTickedSecond = null;
       addMsg(r, 'host', '★ Host ended the auction');
       state.view = 'summary';
       StorageManager.saveActive(r);
@@ -1584,33 +1829,40 @@
     function stopAuctionLoops() {
       if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
       if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
+      if (advanceTimer) { clearTimeout(advanceTimer); advanceTimer = null; }
     }
 
-    /* Smooth 200ms local timer driven by synchronized timerEndAt (zero per-second network messages!) */
+    /* Smooth 120ms local timer driven by synchronized timerEndAt + clock tick sound */
     function startAuctionLoops() {
-      stopAuctionLoops();
+      if (tickTimer) clearInterval(tickTimer);
       tickTimer = setInterval(function() {
         var r = state.room;
         if (!r || r.status !== 'live' || r.paused || state.view !== 'arena') return;
+        if (r.lotResult) return; // Hold smoothly while SOLD / UNSOLD stamp is displayed
         if (!r.timerEndAt) r.timerEndAt = Date.now() + r.timerSec * 1000;
         var msLeft = r.timerEndAt - Date.now();
-        r.countdown = Math.max(0, Math.ceil(msLeft / 1000));
+        var secLeft = Math.max(0, Math.ceil(msLeft / 1000));
+        r.countdown = secLeft;
+        if (secLeft > 0 && secLeft !== lastTickedSecond) {
+          lastTickedSecond = secLeft;
+          SoundFX.tick(secLeft <= 3);
+        }
         updateArenaHeaderAndTimerDOM(msLeft);
         if (msLeft <= 0 && isRoomHost(r)) {
           finalizeCurrentPlayer();
         }
-      }, 200);
-      if (state.room && isRoomHost(state.room)) scheduleAI();
+      }, 120);
+      if (state.room && isRoomHost(state.room) && !state.room.lotResult) scheduleAI();
     }
 
     function scheduleAI() {
       if (aiTimer) clearTimeout(aiTimer);
       var r = state.room;
-      if (!r || !isRoomHost(r) || !r.aiFill || r.status !== 'live' || r.paused) return;
+      if (!r || !isRoomHost(r) || !r.aiFill || r.status !== 'live' || r.paused || r.lotResult) return;
       var delay = 1300 + Math.floor(Math.random() * 1500);
       aiTimer = setTimeout(function() {
         var rm = state.room;
-        if (!rm || !isRoomHost(rm) || !rm.aiFill || rm.status !== 'live' || rm.paused || state.view !== 'arena') return;
+        if (!rm || !isRoomHost(rm) || !rm.aiFill || rm.status !== 'live' || rm.paused || rm.lotResult || state.view !== 'arena') return;
         var p = rm.queue[rm.currentIndex];
         if (!p) return;
         var nextBid = rm.highestTeamId ? rm.currentBid + getBidIncrement(rm.league, rm.currentBid) : p.base;
@@ -1631,7 +1883,7 @@
 
     function placeBid(teamId, isAI, hostAuthoritative) {
       var r = state.room;
-      if (!r || r.status !== 'live' || r.paused) return;
+      if (!r || r.status !== 'live' || r.paused || r.lotResult) return;
       var p = r.queue[r.currentIndex];
       if (!p) return;
       var team = r.teams.find(function(t) { return t.id === teamId; });
@@ -1642,6 +1894,8 @@
         if (!isAI && !hostAuthoritative) showToast('Insufficient purse! Need ' + formatPrice(nextBid), 'red');
         return;
       }
+
+      if (!isAI) SoundFX.unlock();
 
       // Non-host guests forward bid request to Host referee via Realtime Broadcast
       if (!isRoomHost(r) && !hostAuthoritative) {
@@ -1659,6 +1913,8 @@
       r.highestTeamId = team.id;
       r.countdown = r.timerSec;
       r.timerEndAt = Date.now() + r.timerSec * 1000;
+      lastTickedSecond = null;
+      SoundFX.bid();
       addMsg(r, 'bid', '🔨 ' + team.short + ' bid ' + formatPrice(nextBid) + ' for ' + p.name, team);
       StorageManager.saveActive(r);
       broadcastStateSync(r);
@@ -1668,9 +1924,14 @@
 
     function finalizeCurrentPlayer() {
       var r = state.room;
-      if (!r || !isRoomHost(r)) return;
+      if (!r || !isRoomHost(r) || r.lotResult) return;
       var p = r.queue[r.currentIndex];
       if (!p) { endAuction(); return; }
+
+      if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
+      lastTickedSecond = null;
+      r.timerEndAt = 0;
+      r.countdown = 0;
 
       if (r.highestTeamId) {
         var winner = r.teams.find(function(t) { return t.id === r.highestTeamId; });
@@ -1683,22 +1944,64 @@
           p.status = 'sold';
           p.soldTo = winner.short;
           p.soldPrice = r.currentBid;
+          r.lotResult = {
+            status: 'sold',
+            at: Date.now(),
+            playerName: p.name,
+            teamId: winner.id,
+            teamShort: winner.short,
+            teamName: winner.name,
+            teamColor: winner.color,
+            teamText: winner.text,
+            logoUrl: winner.logoUrl,
+            logoBackup: winner.logoBackup || '',
+            price: r.currentBid
+          };
+          SoundFX.sold();
           addMsg(r, 'system', 'SOLD! ' + p.name + ' → ' + winner.short + ' for ' + formatPrice(r.currentBid), winner);
         }
       } else {
         p.status = 'unsold';
+        r.lotResult = {
+          status: 'unsold',
+          at: Date.now(),
+          playerName: p.name,
+          teamId: null,
+          teamShort: '',
+          teamName: '',
+          price: p.base
+        };
+        SoundFX.unsold();
         addMsg(r, 'system', 'UNSOLD: ' + p.name + ' (' + formatPrice(p.base) + ')');
       }
 
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      render();
+
+      // Hold the SOLD / UNSOLD stamp clearly on the main bidding stage for 2.5 seconds
+      if (advanceTimer) clearTimeout(advanceTimer);
+      advanceTimer = setTimeout(advanceToNextPlayer, 2500);
+    }
+
+    function advanceToNextPlayer() {
+      if (advanceTimer) { clearTimeout(advanceTimer); advanceTimer = null; }
+      var r = state.room;
+      if (!r || !isRoomHost(r) || r.status !== 'live') return;
+
+      r.lotResult = null;
       r.currentIndex += 1;
       if (r.currentIndex >= r.queue.length) {
         endAuction();
         return;
       }
+      r.paused = false;
       r.currentBid = r.queue[r.currentIndex].base;
       r.highestTeamId = null;
       r.countdown = r.timerSec;
       r.timerEndAt = Date.now() + r.timerSec * 1000;
+      lastTickedSecond = null;
       StorageManager.saveActive(r);
       broadcastStateSync(r);
       persistRoomCloud(r);
@@ -1728,7 +2031,7 @@
 
     function updateArenaHeaderAndTimerDOM(msLeft) {
       var r = state.room;
-      if (!r) return;
+      if (!r || r.lotResult) return;
       var totalMs = Math.max(1000, r.timerSec * 1000);
       var pct = r.paused ? (r.countdown / r.timerSec) * 100 : Math.max(0, Math.min(100, (msLeft / totalMs) * 100));
       var bar = document.getElementById('arena-timer-bar');
@@ -1737,7 +2040,7 @@
       if (box) {
         box.textContent = r.paused ? 'PAUSED' : r.countdown + 's';
         box.className = 'w-14 h-14 sm:w-16 sm:h-16 rounded-xl border flex flex-col items-center justify-center font-mono font-extrabold text-sm sm:text-lg shrink-0 '
-          + (r.paused ? 'bg-amber-500/15 border-amber-500/50 text-amber-300' : r.countdown <= 3 ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-white/5 border-white/15 text-white');
+          + (r.paused ? 'bg-amber-500/15 border-amber-500/50 text-amber-300' : r.countdown <= 3 ? 'bg-rose-500/20 border-rose-500 text-rose-300 urgent-pulse' : 'bg-white/5 border-white/15 text-white');
       }
     }
 
@@ -2044,6 +2347,7 @@
       if (!r) return renderHome();
       var amHost = isRoomHost(r);
       var freeCount = r.teams.filter(function(t) { return !t.owner; }).length;
+      var botCount = r.teams.filter(function(t) { return !!t.isAI; }).length;
       var takenCount = r.teams.length - freeCount;
       var shareUrl = getShareLink(r.code);
       var msgs = getVisibleMessages(r);
@@ -2053,28 +2357,44 @@
         + '<div class="glass-panel rounded-2xl p-4 space-y-2.5">'
         + '<div class="flex flex-wrap items-center justify-between gap-2">'
         + '<div class="flex items-center gap-2"><span class="text-sm font-bold text-white">Lobby · Invite Friends</span><span id="room-online-count" class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">' + liveOnlineCount + ' online</span></div>'
-        + '<div class="text-xs text-amber-300 font-semibold">' + freeCount + ' teams free · Code: <span class="font-mono font-bold">' + r.code + '</span></div></div>'
+        + '<div class="flex items-center gap-2"><span class="text-xs text-amber-300 font-semibold">' + freeCount + ' free · Code: <span class="font-mono font-bold">' + r.code + '</span></span>'
+        + '<button onclick="window.BA.toggleSound()" class="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold" title="Toggle timer & gavel sounds">' + (SoundFX.isMuted() ? '🔇 Muted' : '🔊 Sound') + '</button></div></div>'
         + '<div class="flex flex-wrap gap-2"><input readonly value="' + escapeHtml(shareUrl) + '" class="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs font-mono text-slate-300" />'
         + '<button onclick="window.BA.copyText(\'' + escapeHtml(shareUrl) + '\',\'Invite link copied!\')" class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Copy Link</button>'
         + '<button onclick="window.BA.copyText(\'' + r.code + '\',\'Room code copied!\')" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold">Copy Code</button></div></div>'
 
-        // 2. Select Your Team Grid
+        // 2. Select Your Team Grid (Per-team +Bot / Remove Bot controls for Host)
         + '<div class="glass-panel rounded-2xl p-4 space-y-3">'
         + '<div class="flex flex-wrap items-center justify-between gap-2"><div class="text-sm font-bold text-white">Select Your Team (' + r.league + ' · ' + modeLabel(r.mode) + ')</div><button onclick="window.BA.openSetsModal()" class="text-xs font-bold text-amber-300 hover:underline">☰ View Sets &amp; PDF</button></div>'
         + '<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">'
         + r.teams.map(function(t) {
             var isMine = r.myTeamId === t.id;
             var takenByOther = t.owner && !isMine;
-            return '<button onclick="window.BA.selectTeamInLobby(\'' + t.id + '\')" class="p-3 rounded-xl border flex flex-col items-center gap-1.5 transition '
-              + (isMine ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/50' : takenByOther ? 'bg-black/35 border-white/5 opacity-75' : 'bg-white/[0.03] border-white/10 hover:bg-white/[0.07]') + '">'
+            var botBtn = '';
+            if (amHost && !t.owner) {
+              botBtn = '<button type="button" onclick="event.stopPropagation();window.BA.toggleTeamBot(\'' + t.id + '\')" class="mt-0.5 px-2 py-0.5 rounded-md bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/40 text-blue-200 text-[10px] font-bold">+ Bot</button>';
+            } else if (amHost && t.isAI) {
+              botBtn = '<button type="button" onclick="event.stopPropagation();window.BA.toggleTeamBot(\'' + t.id + '\')" class="mt-0.5 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-bold">✕ Remove Bot</button>';
+            }
+            return '<div role="button" tabindex="0" onclick="window.BA.selectTeamInLobby(\'' + t.id + '\')" class="p-3 rounded-xl border flex flex-col items-center gap-1.5 cursor-pointer transition '
+              + (isMine ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/50' : t.isAI ? 'bg-blue-950/30 border-blue-500/30' : takenByOther ? 'bg-black/35 border-white/5 opacity-75' : 'bg-white/[0.03] border-white/10 hover:bg-white/[0.07]') + '">'
               + renderTeamLogo(t, 44)
               + '<div class="text-xs font-bold text-white text-center leading-tight">' + escapeHtml(t.name) + '</div>'
               + '<div class="text-[10px] font-mono text-emerald-400">' + formatPrice(t.purse) + '</div>'
-              + (t.owner ? '<div class="text-[10px] ' + (isMine ? 'text-amber-300 font-bold' : 'text-slate-400') + ' truncate max-w-full">' + escapeHtml(t.owner) + '</div>' : '<div class="text-[10px] text-slate-500">Available</div>')
-              + '</button>';
+              + (t.owner ? '<div class="text-[10px] ' + (isMine ? 'text-amber-300 font-bold' : t.isAI ? 'text-blue-300 font-semibold' : 'text-slate-400') + ' truncate max-w-full">' + escapeHtml(t.owner) + '</div>' : '<div class="text-[10px] text-slate-500">Available</div>')
+              + botBtn
+              + '</div>';
           }).join('')
         + '</div>'
-        + (amHost ? '<div class="pt-2 flex flex-wrap gap-2"><button onclick="window.BA.startAuction()" class="flex-1 sm:flex-none min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-bold shadow-lg">▶ Start Live Auction</button><button onclick="window.BA.fillEmptyWithAI()" class="px-4 py-2.5 rounded-xl bg-blue-600/80 hover:bg-blue-600 text-white text-xs font-bold">Fill Empty with AI</button></div>' : '<div class="text-xs text-slate-400 pt-1">Waiting for Host <strong class="text-white">' + escapeHtml(r.hostName) + '</strong> to start the auction...</div>')
+        + (amHost
+            ? '<div class="pt-2 flex flex-wrap items-center gap-2">'
+              + '<button onclick="window.BA.startAuction()" class="w-full sm:w-auto min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-bold shadow-lg">▶ Start Live Auction</button>'
+              + (freeCount > 0 ? '<button onclick="window.BA.addBots(1)" class="px-3.5 py-2.5 rounded-xl bg-blue-600/80 hover:bg-blue-600 text-white text-xs font-bold">+1 Bot</button>' : '')
+              + (freeCount > 1 ? '<button onclick="window.BA.addBots(2)" class="px-3.5 py-2.5 rounded-xl bg-blue-600/60 hover:bg-blue-600 text-white text-xs font-bold">+2 Bots</button>' : '')
+              + (freeCount > 0 ? '<button onclick="window.BA.fillEmptyWithAI()" class="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Fill All AI</button>' : '')
+              + (botCount > 0 ? '<button onclick="window.BA.clearAllBots()" class="px-3.5 py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-bold">Clear Bots (' + botCount + ')</button>' : '')
+              + '</div>'
+            : '<div class="text-xs text-slate-400 pt-1">Waiting for Host <strong class="text-white">' + escapeHtml(r.hostName) + '</strong> to start the auction...</div>')
         + '</div>'
 
         // 3. Stacked Bottom Panel (Players / Chat / Settings)
@@ -2092,7 +2412,7 @@
               + '<div class="flex gap-2"><input id="lobby-chat-inp" onkeydown="if(event.key===\'Enter\')window.BA.sendChatMessage(\'lobby-chat-inp\')" type="text" placeholder="Say something..." class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/10 text-base sm:text-sm text-white focus:outline-none focus:border-amber-400" /><button onclick="window.BA.sendChatMessage(\'lobby-chat-inp\')" class="px-4 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs shrink-0">Send</button></div>'
           : state.lobbyTab === 'players'
             ? '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">' + r.teams.filter(function(t){return t.owner;}).map(function(t){
-                return '<div class="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-2"><div class="flex items-center gap-2.5 min-w-0">' + renderTeamLogo(t, 32) + '<span class="text-xs font-bold text-white truncate">' + escapeHtml(t.owner) + '</span></div><span class="text-[11px] font-semibold text-amber-300 shrink-0">' + escapeHtml(t.short) + '</span></div>';
+                return '<div class="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-2"><div class="flex items-center gap-2.5 min-w-0">' + renderTeamLogo(t, 32) + '<span class="text-xs font-bold text-white truncate">' + escapeHtml(t.owner) + '</span></div><span class="text-[11px] font-semibold ' + (t.isAI ? 'text-blue-300' : 'text-amber-300') + ' shrink-0">' + escapeHtml(t.short) + '</span></div>';
               }).join('') + '</div>'
           : '<div class="space-y-4">'
               + '<div><div class="text-xs font-bold text-slate-300 mb-2">Bid Timer ' + (amHost ? '(Host Control)' : '(Host Only)') + '</div><div class="flex flex-wrap gap-2">'
@@ -2111,26 +2431,69 @@
       var myTeam = r.teams.find(function(t) { return t.id === r.myTeamId; });
       var highestTeam = r.teams.find(function(t) { return t.id === r.highestTeamId; });
       var nextBid = r.highestTeamId ? r.currentBid + getBidIncrement(r.league, r.currentBid) : (p ? p.base : 0);
-      var pct = Math.max(0, Math.min(100, (r.countdown / r.timerSec) * 100));
+      var pct = r.lotResult ? 0 : Math.max(0, Math.min(100, (r.countdown / r.timerSec) * 100));
       var msgs = getVisibleMessages(r);
-      var canBid = myTeam && !r.paused && r.highestTeamId !== myTeam.id && myTeam.purse >= nextBid;
+      var canBid = myTeam && !r.paused && !r.lotResult && r.highestTeamId !== myTeam.id && myTeam.purse >= nextBid;
+
+      // Dramatic SOLD / UNSOLD Stamp Overlay rendered directly over the main bidding area
+      var resultOverlay = '';
+      if (r.lotResult) {
+        var res = r.lotResult;
+        if (res.status === 'sold') {
+          var resTeam = r.teams.find(function(t) { return t.id === res.teamId; }) || {
+            short: res.teamShort, name: res.teamName, color: res.teamColor || '#10b981',
+            text: res.teamText || '#052e16', logoUrl: res.logoUrl || '', logoBackup: res.logoBackup || ''
+          };
+          resultOverlay = '<div class="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center bg-slate-950/90 backdrop-blur-md border-2 border-emerald-400/60 rounded-2xl">'
+            + '<div class="stamp-slam flex flex-col items-center gap-2">'
+            + '<span class="px-4 py-1 rounded-full bg-emerald-500 text-slate-950 font-display font-black text-xs sm:text-sm tracking-[0.22em] uppercase shadow-lg">SOLD!</span>'
+            + '<div class="flex items-center gap-3 mt-1">'
+            + renderTeamLogo(resTeam, 56)
+            + '<div class="text-left">'
+            + '<div class="text-[11px] uppercase tracking-wider text-emerald-300 font-bold">Sold To</div>'
+            + '<div class="font-display font-bold text-white text-lg sm:text-2xl leading-tight">' + escapeHtml(resTeam.name) + '</div>'
+            + '</div></div>'
+            + '<div class="text-sm sm:text-base font-semibold text-slate-200 mt-0.5">' + escapeHtml(res.playerName) + '</div>'
+            + '<div class="font-mono font-extrabold text-2xl sm:text-4xl text-emerald-400">' + formatPrice(res.price) + '</div>'
+            + (amHost
+                ? '<button onclick="window.BA.advanceNow()" class="mt-2 px-4 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Next Player →</button>'
+                : '<div class="text-[11px] text-slate-400 mt-1">Next player coming up...</div>')
+            + '</div></div>';
+        } else {
+          resultOverlay = '<div class="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center bg-slate-950/90 backdrop-blur-md border-2 border-rose-500/60 rounded-2xl">'
+            + '<div class="stamp-slam flex flex-col items-center gap-2">'
+            + '<span class="px-5 py-1.5 rounded-full bg-rose-500/25 border-2 border-rose-400 text-rose-200 font-display font-black text-sm sm:text-lg tracking-[0.22em] uppercase">UNSOLD</span>'
+            + '<div class="font-display font-bold text-white text-xl sm:text-2xl mt-1">' + escapeHtml(res.playerName) + '</div>'
+            + '<div class="text-xs sm:text-sm font-mono text-slate-400">Base Price: ' + formatPrice(res.price) + '</div>'
+            + (amHost
+                ? '<button onclick="window.BA.advanceNow()" class="mt-2 px-4 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Next Player →</button>'
+                : '<div class="text-[11px] text-slate-400 mt-1">Next player coming up...</div>')
+            + '</div></div>';
+        }
+      }
+
+      var bidBtnText = r.lotResult
+        ? (r.lotResult.status === 'sold' ? 'SOLD TO ' + r.lotResult.teamShort : 'UNSOLD')
+        : (myTeam ? (r.highestTeamId === myTeam.id ? 'YOUR BID IS HIGHEST' : 'BID ' + formatPrice(nextBid)) : 'SPECTATING');
 
       return '<section class="max-w-5xl mx-auto px-3 sm:px-4 py-3 sm:py-4 w-full space-y-3">'
-        // Compact Top Broadcast Bar
+        // Compact Top Broadcast Bar (with Sound Mute Toggle)
         + '<div class="glass-panel rounded-2xl px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">'
         + '<div class="flex items-center gap-2 text-xs flex-wrap">'
         + '<button onclick="window.BA.copyText(\'' + r.code + '\',\'Room code copied!\')" class="font-mono font-bold text-amber-300 hover:underline">' + r.code + '</button>'
         + '<span id="room-online-count" class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-bold text-[10px]">' + liveOnlineCount + ' online</span>'
         + '<span class="text-slate-400">' + r.league + ' · Set ' + escapeHtml(p ? p.set : '-') + '</span></div>'
         + '<div class="flex items-center gap-1.5">'
+        + '<button onclick="window.BA.toggleSound()" class="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold" title="Toggle clock & gavel sounds">' + (SoundFX.isMuted() ? '🔇' : '🔊') + '</button>'
         + (amHost ? '<button onclick="window.BA.togglePause()" class="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold ' + (r.paused ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40') + '">' + (r.paused ? '▶ Resume' : '⏸ Pause') + '</button>'
           + '<button onclick="window.BA.endAuction()" class="px-2.5 sm:px-3 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold">End</button>' : '')
         + '<button onclick="window.BA.navigate(\'home\')" class="px-2.5 py-1.5 rounded-lg bg-white/10 text-white text-xs font-bold">Home</button>'
         + '</div></div>'
 
-        // PLAYER BIDDING STAGE (TOP)
-        + '<div class="glass-card rounded-2xl overflow-hidden">'
-        + '<div class="h-1.5 bg-white/10 w-full"><div id="arena-timer-bar" class="h-full bg-gradient-to-r from-amber-500 to-rose-500 transition-all duration-200" style="width:' + pct + '%"></div></div>'
+        // PLAYER BIDDING STAGE (TOP) — hosts the SOLD / UNSOLD overlay stamp
+        + '<div class="glass-card rounded-2xl overflow-hidden relative">'
+        + resultOverlay
+        + '<div class="h-1.5 bg-white/10 w-full"><div id="arena-timer-bar" class="h-full bg-gradient-to-r from-amber-500 to-rose-500 transition-all duration-150" style="width:' + pct + '%"></div></div>'
         + '<div class="p-4 sm:p-5 space-y-4">'
         + '<div class="flex items-start justify-between gap-3">'
         + '<div class="min-w-0">'
@@ -2144,13 +2507,13 @@
         + '</div>'
         + '<div class="flex items-center gap-2.5 sm:gap-3 shrink-0">'
         + '<div class="text-right"><div class="text-[10px] font-bold text-slate-400 uppercase">' + (highestTeam ? 'Current Bid' : 'Base Price') + '</div><div class="font-mono text-xl sm:text-3xl font-extrabold text-white">' + formatPrice(r.currentBid) + '</div></div>'
-        + '<div id="arena-countdown-box" class="w-14 h-14 sm:w-16 sm:h-16 rounded-xl border flex flex-col items-center justify-center font-mono font-extrabold text-sm sm:text-lg shrink-0 ' + (r.paused ? 'bg-amber-500/15 border-amber-500/50 text-amber-300' : r.countdown <= 3 ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-white/5 border-white/15 text-white') + '">' + (r.paused ? 'PAUSED' : r.countdown + 's') + '</div>'
+        + '<div id="arena-countdown-box" class="w-14 h-14 sm:w-16 sm:h-16 rounded-xl border flex flex-col items-center justify-center font-mono font-extrabold text-sm sm:text-lg shrink-0 ' + (r.paused ? 'bg-amber-500/15 border-amber-500/50 text-amber-300' : r.countdown <= 3 && !r.lotResult ? 'bg-rose-500/20 border-rose-500 text-rose-300 urgent-pulse' : 'bg-white/5 border-white/15 text-white') + '">' + (r.paused ? 'PAUSED' : r.lotResult ? (r.lotResult.status === 'sold' ? 'SOLD' : 'OUT') : r.countdown + 's') + '</div>'
         + '</div></div>'
 
         // Mobile-Friendly Purse + Thumb-Ready BID Button + Sets Drawer Button
         + '<div class="flex flex-wrap sm:flex-nowrap items-center gap-2">'
         + '<div class="px-3 py-3 rounded-xl bg-black/40 border border-white/10 text-xs shrink-0"><span class="text-slate-400">Purse: </span><span class="font-mono font-bold text-emerald-400">' + (myTeam ? formatPrice(myTeam.purse) : 'SPECTATOR') + '</span></div>'
-        + '<button ' + (canBid ? '' : 'disabled') + ' onclick="window.BA.placeBid(\'' + (myTeam ? myTeam.id : '') + '\',false)" class="flex-1 min-w-[160px] min-h-[48px] py-3 rounded-xl font-bold text-sm sm:text-base transition ' + (canBid ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-lg active:scale-[0.98]' : 'bg-white/10 text-slate-500 cursor-not-allowed') + '">' + (myTeam ? (r.highestTeamId === myTeam.id ? 'YOUR BID IS HIGHEST' : 'BID ' + formatPrice(nextBid)) : 'SPECTATING') + '</button>'
+        + '<button ' + (canBid ? '' : 'disabled') + ' onclick="window.BA.placeBid(\'' + (myTeam ? myTeam.id : '') + '\',false)" class="flex-1 min-w-[160px] min-h-[48px] py-3 rounded-xl font-bold text-sm sm:text-base transition ' + (canBid ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-lg active:scale-[0.98]' : 'bg-white/10 text-slate-500 cursor-not-allowed') + '">' + bidBtnText + '</button>'
         + '<button onclick="window.BA.openSetsModal()" title="Upcoming Sets & PDF" class="w-12 h-12 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-white font-bold text-lg shrink-0">☰</button>'
         + '</div></div></div>'
 
@@ -2244,8 +2607,19 @@
       selectTeamInLobby: selectTeamInLobby,
       setLobbyTab: function(t) { state.lobbyTab = t; render(); },
       setArenaTab: function(t) { state.arenaTab = t; render(); },
+      addBots: addBots,
+      toggleTeamBot: toggleTeamBot,
+      clearAllBots: clearAllBots,
       fillEmptyWithAI: fillEmptyWithAI,
       toggleAiFill: toggleAiFill,
+      toggleSound: function() {
+        var isMuted = SoundFX.toggleMute();
+        showToast(isMuted ? 'Sound muted' : 'Timer & gavel sounds enabled', 'blue');
+        render();
+      },
+      advanceNow: function() {
+        if (state.room && isRoomHost(state.room) && state.room.lotResult) advanceToNextPlayer();
+      },
       updateRoomTimer: updateRoomTimer,
       startAuction: startAuction,
       togglePause: togglePause,
