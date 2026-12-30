@@ -1,0 +1,2297 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Bid Arena — Live IPL, WPL &amp; PKL Mock Auction</title>
+  <meta name="description" content="Real-time multiplayer mock auction simulator for IPL, WPL, and PKL with live bidding rooms, official franchise purses, and instant PDF squad exports." />
+
+  <!-- Tailwind CSS CDN (No tailwind.config script to guarantee zero runtime errors) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Supabase JS v2 UMD SDK -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <!-- Typography: Space Grotesk, Inter, JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+
+  <style>
+    /* =========================================================================
+       BASE RESET, MOBILE VIEWPORT SAFETY & TYPOGRAPHY
+       ========================================================================= */
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100dvh;
+      background: #05070d;
+      color: #f8fafc;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .font-display { font-family: 'Space Grotesk', 'Inter', sans-serif; }
+    .font-mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+
+    /* =========================================================================
+       SEAMLESS FULL-VIEWPORT AMBIENT BACKDROP (PRE-ROOM ONLY)
+       ========================================================================= */
+    #ambient-backdrop {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+      background: #05070d;
+    }
+    #ambient-mesh {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transition: background 0.7s ease;
+    }
+    #ambient-photo {
+      position: absolute;
+      top: -4%;
+      left: -4%;
+      width: 108%;
+      height: 108%;
+      object-fit: cover;
+      object-position: center center;
+      opacity: 0.34;
+      filter: saturate(1.15) contrast(1.06) brightness(0.88) blur(2px);
+      transition: opacity 0.6s ease;
+      display: block;
+    }
+    #ambient-veil {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background:
+        radial-gradient(ellipse 90% 80% at 50% 40%, rgba(5, 7, 13, 0.22) 0%, rgba(5, 7, 13, 0.72) 100%),
+        linear-gradient(180deg, rgba(5, 7, 13, 0.50) 0%, rgba(5, 7, 13, 0.58) 45%, rgba(5, 7, 13, 0.88) 100%);
+    }
+    #ambient-watermark {
+      position: absolute;
+      top: 22%;
+      left: 0;
+      width: 100%;
+      font-family: 'Space Grotesk', 'Inter', sans-serif;
+      font-size: clamp(4.5rem, 17vw, 16rem);
+      font-weight: 900;
+      line-height: 1;
+      letter-spacing: -0.04em;
+      color: rgba(255, 255, 255, 0.045);
+      user-select: none;
+      white-space: nowrap;
+      text-align: center;
+      pointer-events: none;
+      transition: opacity 0.4s ease;
+    }
+    /* Inside any auction room (Lobby / Live Arena / Summary): hide photo & watermark completely */
+    #ambient-backdrop.in-room #ambient-photo,
+    #ambient-backdrop.in-room #ambient-watermark {
+      opacity: 0 !important;
+      display: none !important;
+    }
+
+    /* Strict stacking context hierarchy */
+    #app-header { position: sticky; top: 0; z-index: 30; }
+    #app-main { position: relative; z-index: 10; }
+    #app-footer { position: relative; z-index: 10; }
+    .ba-modal { position: fixed; inset: 0; z-index: 50; }
+
+    /* =========================================================================
+       FROSTED GLASS SURFACES & ANIMATIONS
+       ========================================================================= */
+    .glass-card {
+      background: linear-gradient(180deg, rgba(15, 21, 35, 0.84) 0%, rgba(10, 14, 24, 0.92) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 22px 55px -20px rgba(0, 0, 0, 0.82), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+    .glass-panel {
+      background: rgba(13, 18, 30, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #070a12; }
+    ::-webkit-scrollbar-thumb { background: #26334d; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3b4d70; }
+
+    @keyframes bidPop {
+      0% { transform: scale(0.95); opacity: 0.7; }
+      60% { transform: scale(1.02); opacity: 1; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    .bid-pop { animation: bidPop 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+  </style>
+</head>
+<body class="min-h-[100dvh] flex flex-col">
+
+  <!-- SEAMLESS FULL-VIEWPORT AMBIENT BACKDROP -->
+  <div id="ambient-backdrop" aria-hidden="true">
+    <div id="ambient-mesh"></div>
+    <img id="ambient-photo" alt="" referrerpolicy="no-referrer" loading="eager" decoding="async" onerror="this.style.opacity='0';this.style.display='none';" />
+    <div id="ambient-veil"></div>
+    <div id="ambient-watermark">IPL 2027</div>
+  </div>
+
+  <!-- TOAST NOTIFICATION STACK -->
+  <div id="toast-container" class="fixed bottom-4 right-3 sm:right-4 z-[60] flex flex-col gap-2 pointer-events-none max-w-[92vw]"></div>
+
+  <!-- STICKY HEADER -->
+  <header id="app-header" class="bg-[#05070d]/85 backdrop-blur-xl border-b border-white/[0.08]">
+    <div class="max-w-6xl mx-auto px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+      <!-- Brand + League Switcher -->
+      <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <button onclick="window.BA.navigate('home')" class="flex items-center gap-2 group">
+          <div id="brand-badge" class="w-8 h-8 rounded-xl bg-blue-600 text-white font-display font-black text-sm flex items-center justify-center shadow-lg">BA</div>
+          <div class="text-left leading-tight">
+            <div class="font-display font-bold text-white text-sm tracking-tight flex items-center gap-1.5">
+              <span>Bid Arena</span>
+            </div>
+            <div class="text-[10px] text-slate-400 font-medium">Live Mock Auction</div>
+          </div>
+        </button>
+
+        <!-- League Switcher Pill -->
+        <div class="flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.06] border border-white/10 ml-0.5 sm:ml-1">
+          <button data-league="IPL" onclick="window.BA.switchLeague('IPL')" class="league-pill px-2 sm:px-2.5 py-1 rounded-lg text-xs font-bold transition">IPL</button>
+          <button data-league="WPL" onclick="window.BA.switchLeague('WPL')" class="league-pill px-2 sm:px-2.5 py-1 rounded-lg text-xs font-bold transition">WPL</button>
+          <button data-league="PKL" onclick="window.BA.switchLeague('PKL')" class="league-pill px-2 sm:px-2.5 py-1 rounded-lg text-xs font-bold transition">PKL</button>
+        </div>
+      </div>
+
+      <!-- Desktop Navigation -->
+      <nav class="hidden md:flex items-center gap-1">
+        <button data-nav="home" onclick="window.BA.navigate('home')" class="nav-link px-3 py-1.5 rounded-lg text-xs font-semibold transition">Home</button>
+        <button data-nav="rooms" onclick="window.BA.navigate('rooms')" class="nav-link px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>Live Rooms
+        </button>
+        <button data-nav="teams" onclick="window.BA.navigate('teams')" class="nav-link px-3 py-1.5 rounded-lg text-xs font-semibold transition">Teams</button>
+        <button data-nav="rules" onclick="window.BA.navigate('rules')" class="nav-link px-3 py-1.5 rounded-lg text-xs font-semibold transition">Rules</button>
+        <button data-nav="privacy" onclick="window.BA.navigate('privacy')" class="nav-link px-3 py-1.5 rounded-lg text-xs font-semibold transition">Privacy</button>
+        <button data-nav="terms" onclick="window.BA.navigate('terms')" class="nav-link px-3 py-1.5 rounded-lg text-xs font-semibold transition">Terms</button>
+      </nav>
+
+      <!-- Cloud Status Pill & Mobile Menu Toggle -->
+      <div class="flex items-center gap-1.5">
+        <div id="cloud-status-pill" class="px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/10 text-[10px] font-bold text-slate-300 flex items-center gap-1.5" title="Real-time multiplayer connection status">
+          <span id="cloud-status-dot" class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+          <span id="cloud-status-text" class="hidden sm:inline">Connecting</span>
+        </div>
+        <button onclick="window.BA.toggleMobileMenu()" class="md:hidden px-2.5 py-1.5 rounded-lg bg-white/[0.06] border border-white/10 text-slate-200 text-xs font-semibold" aria-label="Toggle navigation menu">
+          Menu ☰
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Navigation Drawer -->
+    <div id="mobile-nav" class="hidden md:hidden border-t border-white/[0.08] bg-[#070a12]/95 px-3 py-2.5 flex flex-wrap gap-1.5">
+      <button onclick="window.BA.navigate('home')" class="px-3 py-1.5 rounded-lg bg-white/5 text-xs font-semibold text-white">Home</button>
+      <button onclick="window.BA.navigate('rooms')" class="px-3 py-1.5 rounded-lg bg-white/5 text-xs font-semibold text-emerald-300">● Live Rooms</button>
+      <button onclick="window.BA.navigate('teams')" class="px-3 py-1.5 rounded-lg bg-white/5 text-xs font-semibold text-white">Teams</button>
+      <button onclick="window.BA.navigate('rules')" class="px-3 py-1.5 rounded-lg bg-white/5 text-xs font-semibold text-white">Rules</button>
+      <button onclick="window.BA.navigate('privacy')" class="px-3 py-1.5 rounded-lg bg-white/5 text-xs font-semibold text-white">Privacy</button>
+      <button onclick="window.BA.navigate('terms')" class="px-3 py-1.5 rounded-lg bg-white/5 text-xs font-semibold text-white">Terms</button>
+    </div>
+  </header>
+
+  <!-- MAIN APPLICATION CONTAINER -->
+  <main id="app-main" class="flex-1 flex flex-col"></main>
+
+  <!-- FOOTER -->
+  <footer id="app-footer" class="border-t border-white/[0.08] bg-[#05070d]/85 py-6 px-4 text-center text-xs text-slate-400">
+    <div class="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+      <span>Bid Arena — Free Real-Time IPL, WPL &amp; PKL Live Mock Auction Platform</span>
+      <div class="flex items-center gap-4">
+        <button onclick="window.BA.navigate('rules')" class="hover:text-white transition">Rules</button>
+        <button onclick="window.BA.navigate('privacy')" class="hover:text-white transition">Privacy</button>
+        <button onclick="window.BA.navigate('terms')" class="hover:text-white transition">Terms</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- UPCOMING PLAYERS & SETS MODAL (+ PDF EXPORTS) -->
+  <div id="sets-modal" class="ba-modal hidden items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-5">
+    <div class="glass-card rounded-2xl w-full max-w-4xl max-h-[86dvh] flex flex-col overflow-hidden">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="font-display font-bold text-white text-base sm:text-lg">Auction Sets &amp; PDF Export</h3>
+          <p class="text-[11px] text-slate-400">Browse all shuffled sets or export clean Bid Arena PDF reports anytime</p>
+        </div>
+        <button onclick="window.BA.closeModal('sets-modal')" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold">✕ Close</button>
+      </div>
+      <div class="px-4 sm:px-5 py-2.5 border-b border-white/10 bg-black/25 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap gap-1.5">
+          <button onclick="window.BA.exportPDF('upcoming')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-bold">PDF: Upcoming</button>
+          <button onclick="window.BA.exportPDF('sold')" class="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold">PDF: Sold</button>
+          <button onclick="window.BA.exportPDF('unsold')" class="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-[11px] font-bold">PDF: Unsold</button>
+          <button onclick="window.BA.exportPDF('all')" class="px-2.5 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-200 text-[11px] font-bold">PDF: Full List</button>
+        </div>
+        <input id="sets-search-input" type="text" placeholder="Search player / set..." oninput="window.BA.setSetsSearch(this.value)" class="px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-base sm:text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 w-full sm:w-52" />
+      </div>
+      <div id="sets-modal-body" class="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1"></div>
+    </div>
+  </div>
+
+  <!-- SQUAD INSPECTOR MODAL -->
+  <div id="squad-modal" class="ba-modal hidden items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-5">
+    <div class="glass-card rounded-2xl w-full max-w-2xl max-h-[85dvh] flex flex-col overflow-hidden">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-2">
+        <div id="squad-modal-title" class="flex items-center gap-3 min-w-0"></div>
+        <button onclick="window.BA.closeModal('squad-modal')" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold shrink-0">✕ Close</button>
+      </div>
+      <div id="squad-modal-body" class="p-4 sm:p-5 overflow-y-auto space-y-2.5 flex-1"></div>
+    </div>
+  </div>
+
+  <script>
+  (function() {
+    'use strict';
+
+    /* =========================================================================
+       0. SUPABASE REALTIME & POSTGRES CONFIGURATION
+       ========================================================================= */
+    // Base Supabase Project URL (without /rest/v1/) & browser-safe Publishable key
+    var SUPABASE_URL = 'https://ypgejozcggudparrbnwc.supabase.co';
+    var SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_NgOz8G03eA5NTjPcUZ2tKA_Y2biaiXG';
+
+    var sb = null;
+    try {
+      if (window.supabase && typeof window.supabase.createClient === 'function') {
+        sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+          auth: { persistSession: false },
+          realtime: { params: { eventsPerSecond: 10 } }
+        });
+      }
+    } catch (e) {
+      sb = null;
+    }
+
+    var activeChannel = null;
+    var activeChannelCode = null;
+    var cloudState = sb ? 'ready' : 'local'; // 'ready' | 'live' | 'syncing' | 'local'
+    var liveOnlineCount = 1;
+    var livePresenceUsers = [];
+
+    /* =========================================================================
+       1. SAFE HELPERS & LOGO FALLBACK ENGINE
+       ========================================================================= */
+    window.BA_logoError = function(img) {
+      if (!img) return;
+      if (img.dataset.backup && !img.dataset.triedBackup) {
+        img.dataset.triedBackup = '1';
+        img.src = img.dataset.backup;
+        return;
+      }
+      img.style.display = 'none';
+      var fb = img.parentElement && img.parentElement.querySelector('.logo-fallback');
+      if (fb) fb.style.display = 'flex';
+    };
+
+    function verifyLogosAfterRender() {
+      document.querySelectorAll('img[data-logo-check="1"]').forEach(function(img) {
+        if (img.complete && img.naturalWidth === 0) window.BA_logoError(img);
+      });
+    }
+
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    /* =========================================================================
+       2. COUNTRY LABELS (TEXT ONLY — ZERO FLAG EMOJIS)
+       ========================================================================= */
+    var COUNTRIES = {
+      IND: 'India', AUS: 'Australia', ENG: 'England', SA: 'South Africa',
+      NZ: 'New Zealand', WI: 'West Indies', SL: 'Sri Lanka', AFG: 'Afghanistan',
+      BAN: 'Bangladesh', ZIM: 'Zimbabwe', IRE: 'Ireland', SCO: 'Scotland',
+      NED: 'Netherlands', UAE: 'UAE', USA: 'USA', IRN: 'Iran',
+      KOR: 'South Korea', NEP: 'Nepal', KEN: 'Kenya'
+    };
+
+    function countryBadgeText(code) {
+      var c = code || 'IND';
+      return c + ' • ' + (COUNTRIES[c] || c);
+    }
+
+    /* =========================================================================
+       3. STORAGE MANAGER (30-DAY AUTO-CLEANUP + IN-MEMORY FALLBACK)
+       ========================================================================= */
+    var STORAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+    var KEY_CLIENT = 'ba_client_id_v1';
+    var KEY_ACTIVE = 'ba_active_room_v1';
+    var KEY_RECENT = 'ba_recent_rooms_v1';
+    var memStore = {};
+
+    function sGet(key) {
+      try { return window.localStorage.getItem(key); } catch (e) { return memStore[key] || null; }
+    }
+    function sSet(key, val) {
+      try { window.localStorage.setItem(key, val); } catch (e) { memStore[key] = val; }
+    }
+    function sDel(key) {
+      try { window.localStorage.removeItem(key); } catch (e) { delete memStore[key]; }
+    }
+
+    function getClientId() {
+      var cid = sGet(KEY_CLIENT);
+      if (!cid) {
+        cid = 'u_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+        sSet(KEY_CLIENT, cid);
+      }
+      return cid;
+    }
+    var CLIENT_ID = getClientId();
+
+    var StorageManager = {
+      cleanup: function() {
+        var now = Date.now();
+        try {
+          var rawActive = sGet(KEY_ACTIVE);
+          if (rawActive) {
+            var parsed = JSON.parse(rawActive);
+            if (!parsed || !parsed.savedAt || (now - parsed.savedAt) > STORAGE_TTL_MS) {
+              sDel(KEY_ACTIVE);
+            }
+          }
+          var rawRecent = sGet(KEY_RECENT);
+          if (rawRecent) {
+            var list = JSON.parse(rawRecent);
+            if (Array.isArray(list)) {
+              var kept = list.filter(function(item) {
+                return item && item.savedAt && (now - item.savedAt) <= STORAGE_TTL_MS;
+              });
+              if (kept.length !== list.length) sSet(KEY_RECENT, JSON.stringify(kept));
+            }
+          }
+        } catch (e) {}
+      },
+      saveActive: function(room) {
+        if (!room) return;
+        try {
+          sSet(KEY_ACTIVE, JSON.stringify({ savedAt: Date.now(), room: room }));
+          this.addRecent(room);
+        } catch (e) {}
+      },
+      loadActive: function() {
+        this.cleanup();
+        try {
+          var raw = sGet(KEY_ACTIVE);
+          if (!raw) return null;
+          var parsed = JSON.parse(raw);
+          return parsed && parsed.room ? parsed.room : null;
+        } catch (e) { return null; }
+      },
+      clearActive: function() { sDel(KEY_ACTIVE); },
+      addRecent: function(room) {
+        try {
+          var list = this.getRecent();
+          var entry = {
+            code: room.code,
+            league: room.league,
+            mode: room.mode,
+            status: room.status,
+            savedAt: Date.now(),
+            playersCount: room.queue ? room.queue.length : 0,
+            myTeam: room.myTeamId || 'SPECTATOR'
+          };
+          list = list.filter(function(r) { return r.code !== room.code; });
+          list.unshift(entry);
+          if (list.length > 8) list = list.slice(0, 8);
+          sSet(KEY_RECENT, JSON.stringify(list));
+        } catch (e) {}
+      },
+      getRecent: function() {
+        this.cleanup();
+        try {
+          var raw = sGet(KEY_RECENT);
+          var list = raw ? JSON.parse(raw) : [];
+          return Array.isArray(list) ? list : [];
+        } catch (e) { return []; }
+      },
+      clearRecent: function() {
+        sDel(KEY_RECENT);
+        sDel(KEY_ACTIVE);
+      }
+    };
+
+    /* =========================================================================
+       4. LEAGUES, VERIFIED PRE-ROOM PHOTOS & ALL 27 OFFICIAL FRANCHISE LOGOS
+       ========================================================================= */
+    var LEAGUES = {
+      IPL: {
+        id: 'IPL',
+        short: 'IPL',
+        name: 'Indian Premier League',
+        watermark: 'IPL 2027',
+        accentClass: 'bg-blue-600 text-white',
+        accentText: 'text-blue-400',
+        borderAccent: 'border-blue-500',
+        badgeClass: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+        mesh: 'radial-gradient(circle at 14% 18%, rgba(37,99,235,0.34) 0%, transparent 52%), radial-gradient(circle at 86% 42%, rgba(14,165,233,0.22) 0%, transparent 50%), radial-gradient(circle at 50% 92%, rgba(245,158,11,0.16) 0%, transparent 52%), linear-gradient(180deg, #070d1f 0%, #05070d 100%)',
+        photos: [
+          'https://ssl.gstatic.com/onebox/media/sports/videos/vita/5gsIllXb5obBkJSx_768x432.jpg',
+          'https://ssl.gstatic.com/onebox/media/sports/videos/vita/RHYNTRzkU8UWXfns_768x432.jpg',
+          'https://ssl.gstatic.com/onebox/media/sports/videos/vita/piwo7ekDolWAjbKM_768x432.jpg'
+        ],
+        modes: [
+          { id: 'mini2027', label: 'Mini 2027', sub: 'Real 2027 Purses & Retentions' },
+          { id: 'mega', label: 'Mega Auction', sub: '₹120.00 Cr • 0 Retentions' },
+          { id: 'legends', label: 'Legends Mode', sub: 'All-Time Icons • ₹120.00 Cr' }
+        ],
+        teams: [
+          { id: 'CSK', short: 'CSK', name: 'Chennai Super Kings', color: '#facc15', text: '#111827', miniPurse: 2805, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/5G8eFjkPKNalIgL2FOtovg_500x500.png', logoBackup: 'https://upload.wikimedia.org/wikipedia/en/thumb/2/2b/Chennai_Super_Kings_Logo.svg/1200px-Chennai_Super_Kings_Logo.svg.png' },
+          { id: 'DC', short: 'DC', name: 'Delhi Capitals', color: '#2563eb', text: '#ffffff', miniPurse: 3950, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/HzUX6_c8j7pwBCetmct2FQ_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/DC/Logos/LogoOutline/DCoutline.png' },
+          { id: 'GT', short: 'GT', name: 'Gujarat Titans', color: '#1e3a8a', text: '#e2e8f0', miniPurse: 875, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/aTE8G7q-OcAobWvDd6sizQ_500x500.png' },
+          { id: 'KKR', short: 'KKR', name: 'Kolkata Knight Riders', color: '#581c87', text: '#facc15', miniPurse: 4165, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/bV4wF2dFs6IPc2BMtjgGZw_500x500.png', logoBackup: 'https://upload.wikimedia.org/wikipedia/en/thumb/4/4c/Kolkata_Knight_Riders_Logo.svg/1200px-Kolkata_Knight_Riders_Logo.svg.png' },
+          { id: 'LSG', short: 'LSG', name: 'Lucknow Super Giants', color: '#0ea5e9', text: '#ffffff', miniPurse: 4745, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/OqrL0ztLy13FBpvuF6GCBQ_500x500.png' },
+          { id: 'MI', short: 'MI', name: 'Mumbai Indians', color: '#1d4ed8', text: '#facc15', miniPurse: 3260, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/HmiWb77BmJDs6sHvn77v_Q_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/MI/Logos/Logooutline/MIoutline.png' },
+          { id: 'PBKS', short: 'PBKS', name: 'Punjab Kings', color: '#dc2626', text: '#ffffff', miniPurse: 1860, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/XUAb4iA3XozYbH_cXQCryQ_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/PBKS/Logos/Logooutline/PBKSoutline.png' },
+          { id: 'RR', short: 'RR', name: 'Rajasthan Royals', color: '#ec4899', text: '#ffffff', miniPurse: 2705, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/GqIU6xhQAnCpy_Cbr2LZRA_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/RR/Logos/RR_Logo.png' },
+          { id: 'RCB', short: 'RCB', name: 'Royal Challengers Bengaluru', color: '#b91c1c', text: '#facc15', miniPurse: 1415, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/xUS54-BA0dFZPMtbCiHkzQ_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/RCB/Logos/Logooutline/RCBoutline.png' },
+          { id: 'SRH', short: 'SRH', name: 'Sunrisers Hyderabad', color: '#ea580c', text: '#ffffff', miniPurse: 4015, megaPurse: 12000, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/W0OCBYc05c5MFMrctF62kg_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/SRH/Logos/Logooutline/SRHoutline.png' }
+        ]
+      },
+      WPL: {
+        id: 'WPL',
+        short: 'WPL',
+        name: "Women's Premier League",
+        watermark: 'WPL 2027',
+        accentClass: 'bg-pink-600 text-white',
+        accentText: 'text-pink-400',
+        borderAccent: 'border-pink-500',
+        badgeClass: 'bg-pink-500/15 text-pink-300 border-pink-500/30',
+        mesh: 'radial-gradient(circle at 14% 18%, rgba(219,39,119,0.34) 0%, transparent 52%), radial-gradient(circle at 86% 42%, rgba(124,58,237,0.28) 0%, transparent 50%), radial-gradient(circle at 50% 92%, rgba(244,63,94,0.16) 0%, transparent 52%), linear-gradient(180deg, #17081c 0%, #05070d 100%)',
+        photos: [
+          'https://ssl.gstatic.com/onebox/media/sports/videos/vita/i0hDbyb7_sTjVO0__768x432.jpg',
+          'https://ssl.gstatic.com/onebox/media/sports/videos/vita/bDKE04-aRfW4RFNL_768x432.jpg',
+          'https://ssl.gstatic.com/onebox/media/sports/videos/vita/0oNShE4uYbLTrLRm_768x432.jpg'
+        ],
+        modes: [
+          { id: 'mini2027', label: 'Mini 2027', sub: 'Real 2027 Purses & Retentions' },
+          { id: 'mega', label: 'Mega Auction', sub: '₹15.00 Cr • 0 Retentions' }
+        ],
+        teams: [
+          { id: 'DC-W', short: 'DC', name: 'Delhi Capitals', color: '#2563eb', text: '#ffffff', miniPurse: 110, megaPurse: 1500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/aep1X0G9rtXVpK7Gzt7pLA_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/DC/Logos/LogoOutline/DCoutline.png' },
+          { id: 'GG', short: 'GG', name: 'Gujarat Giants', color: '#ea580c', text: '#ffffff', miniPurse: 125, megaPurse: 1500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/tC-GX4hW7_LCrWzWbuWd8g_500x500.png' },
+          { id: 'MI-W', short: 'MI', name: 'Mumbai Indians', color: '#1d4ed8', text: '#facc15', miniPurse: 90, megaPurse: 1500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/4S8S7zhK04uq4t_QwifP8g_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/MI/Logos/Logooutline/MIoutline.png' },
+          { id: 'RCB-W', short: 'RCB', name: 'Royal Challengers Bengaluru', color: '#dc2626', text: '#facc15', miniPurse: 115, megaPurse: 1500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/wJECOchH5L7xlrBSFEAW8Q_500x500.png', logoBackup: 'https://documents.iplt20.com/ipl/RCB/Logos/Logooutline/RCBoutline.png' },
+          { id: 'UPW', short: 'UPW', name: 'UP Warriorz', color: '#7e22ce', text: '#facc15', miniPurse: 375, megaPurse: 1500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/optimized/wg6hZTmOR0cZN6paI88vVA_500x500.png' }
+        ]
+      },
+      PKL: {
+        id: 'PKL',
+        short: 'PKL',
+        name: 'Pro Kabaddi League',
+        watermark: 'PKL MEGA',
+        accentClass: 'bg-amber-500 text-slate-950',
+        accentText: 'text-amber-400',
+        borderAccent: 'border-amber-500',
+        badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        mesh: 'radial-gradient(circle at 14% 18%, rgba(234,88,12,0.36) 0%, transparent 52%), radial-gradient(circle at 86% 42%, rgba(245,158,11,0.24) 0%, transparent 50%), radial-gradient(circle at 50% 92%, rgba(220,38,38,0.16) 0%, transparent 52%), linear-gradient(180deg, #190c05 0%, #05070d 100%)',
+        photos: [
+          'https://www.prokabaddi.com/static-assets/waf-images/c7/2e/41/16-9/yjTpgagHbw.jpg'
+        ],
+        modes: [
+          { id: 'mega', label: 'Mega Auction', sub: '₹5.00 Cr • Cat A–D Sets' }
+        ],
+        teams: [
+          { id: 'BB', short: 'BB', name: 'Bengaluru Bulls', color: '#b91c1c', text: '#facc15', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/KP9c0RGbZB3ftH9BsgouXg_256x256.png' },
+          { id: 'BW', short: 'BW', name: 'Bengal Warriorz', color: '#1d4ed8', text: '#38bdf8', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/lV7lYnTjliclbtc0y1tuqA_256x256.png' },
+          { id: 'DD', short: 'DD', name: 'Dabang Delhi K.C.', color: '#dc2626', text: '#facc15', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/umnmxDCEPRZYsT-cKYXfzA_256x256.png' },
+          { id: 'GGK', short: 'GG', name: 'Gujarat Giants', color: '#ea580c', text: '#ffffff', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/6I0My8kTUUef2pL-VPjvBQ_256x256.png' },
+          { id: 'HS', short: 'HS', name: 'Haryana Steelers', color: '#1e40af', text: '#f8fafc', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/_scMKOCsIuDWtVCilDBZcQ_256x256.png' },
+          { id: 'JPP', short: 'JPP', name: 'Jaipur Pink Panthers', color: '#ec4899', text: '#06b6d4', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/c3FvkHW4qI5Ca7yqNmY3hg_256x256.png' },
+          { id: 'PP', short: 'PP', name: 'Patna Pirates', color: '#15803d', text: '#facc15', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/NdgzWzcUT4cu7I1692eE2A_256x256.png' },
+          { id: 'PUN', short: 'PUN', name: 'Puneri Paltan', color: '#f97316', text: '#111827', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/MKT9KALn1sVjYU5mpgr3MQ_256x256.png' },
+          { id: 'TT', short: 'TT', name: 'Tamil Thalaivas', color: '#1e3a8a', text: '#facc15', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/q-i29ja0h-0rIt3046V0KQ_256x256.png' },
+          { id: 'TEL', short: 'TEL', name: 'Telugu Titans', color: '#eab308', text: '#dc2626', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/uG9TfnIhwmYJ1gjmlJ7g-Q_256x256.png' },
+          { id: 'UM', short: 'UM', name: 'U Mumba', color: '#ea580c', text: '#111827', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/k8y_WwAJJ0TI5T4Jvh6Ipg_256x256.png' },
+          { id: 'UPY', short: 'UPY', name: 'U.P. Yoddhas', color: '#1e40af', text: '#f97316', megaPurse: 500, logoUrl: 'https://ssl.gstatic.com/onebox/media/sports/logos/kabaddi/optimized/WZSwe4Wh4_ZkhK5Zx0GU8A_256x256.png' }
+        ]
+      }
+    };
+
+    /* Bulletproof Logo Renderer — zero blank squares, crisp colored crest fallback */
+    function renderTeamLogo(team, sizePx) {
+      var sz = sizePx || 48;
+      var fz = Math.max(10, Math.round(sz * 0.28));
+      var backup = team.logoBackup ? escapeHtml(team.logoBackup) : '';
+      var hasUrl = !!(team && team.logoUrl);
+      return '<div style="width:' + sz + 'px;height:' + sz + 'px;min-width:' + sz + 'px;border-radius:12px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);display:flex;align-items:center;justify-content:center;padding:4px;overflow:hidden;position:relative;">'
+        + (hasUrl ? '<img src="' + escapeHtml(team.logoUrl) + '" data-backup="' + backup + '" data-logo-check="1" alt="' + escapeHtml(team.name) + '" referrerpolicy="no-referrer" loading="eager" decoding="async" style="width:100%;height:100%;object-fit:contain;display:block;" onerror="window.BA_logoError(this)" />' : '')
+        + '<div class="logo-fallback" style="display:' + (hasUrl ? 'none' : 'flex') + ';width:100%;height:100%;border-radius:8px;background:' + (team.color || '#3b82f6') + ';color:' + (team.text || '#ffffff') + ';font-weight:800;font-size:' + fz + 'px;align-items:center;justify-content:center;letter-spacing:0.03em;text-align:center;">' + escapeHtml(team.short) + '</div>'
+        + '</div>';
+    }
+
+    /* =========================================================================
+       5. FORMATTING & AUTHENTIC LEAGUE BID INCREMENTS (PURELY PURSE-BASED)
+       ========================================================================= */
+    function formatPrice(lakhs) {
+      var v = Math.round(Number(lakhs) || 0);
+      if (v >= 100) return '₹' + (v / 100).toFixed(2) + ' Cr';
+      return '₹' + v + ' L';
+    }
+
+    function getBidIncrement(league, currentBid) {
+      if (league === 'PKL') {
+        if (currentBid < 15) return 1;
+        if (currentBid < 30) return 2;
+        if (currentBid < 100) return 5;
+        return 10;
+      }
+      if (league === 'WPL') {
+        if (currentBid < 50) return 5;
+        if (currentBid < 100) return 10;
+        return 20;
+      }
+      // IPL
+      if (currentBid < 100) return 5;
+      if (currentBid < 200) return 10;
+      if (currentBid < 500) return 20;
+      return 25;
+    }
+
+    function shuffleArray(arr) {
+      var a = arr.slice();
+      for (var i = a.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1));
+        var t = a[i]; a[i] = a[j]; a[j] = t;
+      }
+      return a;
+    }
+
+    function modeLabel(modeId) {
+      return modeId === 'mini2027' ? 'Mini 2027' : modeId === 'legends' ? 'Legends Mode' : 'Mega Auction';
+    }
+
+    /* =========================================================================
+       6. COMPLETE PLAYER DATASETS & RETAINED 2027 SQUADS
+       ========================================================================= */
+    var IPL_RETAINED_2027 = {
+      CSK: [['Ruturaj Gaikwad','BAT','IND',0,'RETAINED'],['Sanju Samson','WK','IND',0,'RETAINED'],['Kartik Sharma','BAT','IND',0,'RETAINED'],['Shivam Dube','AR','IND',0,'RETAINED'],['Noor Ahmad','SP','AFG',0,'RETAINED'],['Liam Livingstone','AR','ENG',600,'TRADED'],['Rahul Chahar','SP','IND',0,'RETAINED'],['Anshul Kamboj','FA','IND',0,'RETAINED'],['Jack Edwards','AR','AUS',300,'TRADED'],['Gurjapneet Singh','FA','IND',0,'RETAINED'],['Akeal Hosein','SP','WI',0,'RETAINED'],['Jamie Overton','AR','ENG',0,'RETAINED'],['Sarfaraz Khan','BAT','IND',0,'RETAINED'],['Mukesh Choudhary','FA','IND',0,'RETAINED'],['Ramakrishna Ghosh','AR','IND',0,'RETAINED'],['Shreyas Gopal','SP','IND',0,'RETAINED'],['Ayush Mhatre','BAT','IND',0,'RETAINED'],['Urvil Patel','WK','IND',0,'RETAINED'],['Dewald Brevis','BAT','SA',0,'RETAINED']],
+      DC: [['Axar Patel','AR','IND',0,'RETAINED'],['Rishabh Pant','WK','IND',1500,'TRADED'],['KL Rahul','WK','IND',0,'RETAINED'],['Tristan Stubbs','BAT','SA',0,'RETAINED'],['Auqib Nabi Dar','FA','IND',0,'RETAINED'],['Mukesh Kumar','FA','IND',0,'RETAINED'],['Ashutosh Sharma','BAT','IND',0,'RETAINED'],['David Miller','BAT','SA',0,'RETAINED'],['Kyle Jamieson','FA','NZ',0,'RETAINED'],['Lungi Ngidi','FA','SA',0,'RETAINED'],['Sameer Rizvi','BAT','IND',0,'RETAINED'],['Prithvi Shaw','BAT','IND',0,'RETAINED'],['Madhav Tiwari','AR','IND',0,'RETAINED'],['Zeeshan Ansari','SP','IND',40,'TRADED'],['Tripurana Vijay','AR','IND',0,'RETAINED'],['Vipraj Nigam','AR','IND',0,'RETAINED']],
+      GT: [['Rashid Khan','SP','AFG',0,'RETAINED'],['Shubman Gill','BAT','IND',0,'RETAINED'],['Jos Buttler','WK','ENG',0,'RETAINED'],['Mohammed Siraj','FA','IND',0,'RETAINED'],['Kagiso Rabada','FA','SA',0,'RETAINED'],['Sai Sudharsan','BAT','IND',0,'RETAINED'],['Prasidh Krishna','FA','IND',0,'RETAINED'],['Glenn Phillips','AR','NZ',0,'RETAINED'],['Jason Holder','AR','WI',0,'RETAINED'],['Harshal Patel','FA','IND',400,'TRADED'],['Rahul Tewatia','AR','IND',0,'RETAINED'],['Washington Sundar','AR','IND',0,'RETAINED'],['Tom Banton','WK','ENG',0,'RETAINED'],['Ashok Sharma','FA','IND',0,'RETAINED'],['Mohd. Arshad Khan','AR','IND',0,'RETAINED'],['Suryansh Shedge','AR','IND',100,'TRADED'],['Jayant Yadav','SP','IND',0,'RETAINED'],['Kumar Kushagra','WK','IND',0,'RETAINED'],['Anuj Rawat','WK','IND',0,'RETAINED'],['Manav Suthar','SP','IND',0,'RETAINED'],['Nishant Sindhu','AR','IND',0,'RETAINED'],['R Sai Kishore','SP','IND',0,'RETAINED']],
+      KKR: [['Cameron Green','AR','AUS',0,'RETAINED'],['Rinku Singh','BAT','IND',0,'RETAINED'],['Sunil Narine','AR','WI',0,'RETAINED'],['Varun Chakaravarthy','SP','IND',0,'RETAINED'],['Harshit Rana','FA','IND',0,'RETAINED'],['Ramandeep Singh','AR','IND',0,'RETAINED'],['Angkrish Raghuvanshi','BAT','IND',0,'RETAINED'],['Finn Allen','WK','NZ',0,'RETAINED'],['Tim Seifert','WK','NZ',0,'RETAINED'],['Vaibhav Arora','FA','IND',0,'RETAINED'],['Rovman Powell','BAT','WI',0,'RETAINED'],['Manish Pandey','BAT','IND',0,'RETAINED'],['Anukul Roy','AR','IND',0,'RETAINED'],['Kartik Tyagi','FA','IND',0,'RETAINED'],['Prashant Solanki','SP','IND',0,'RETAINED'],['Sarthak Ranjan','BAT','IND',0,'RETAINED'],['Saurabh Dubey','FA','IND',0,'RETAINED']],
+      LSG: [['Nicholas Pooran','WK','WI',0,'RETAINED'],['Kuldeep Yadav','SP','IND',1350,'TRADED'],['Josh Inglis','WK','AUS',0,'RETAINED'],['Mayank Yadav','FA','IND',0,'RETAINED'],['Mitchell Marsh','AR','AUS',0,'RETAINED'],['Aiden Markram','BAT','SA',0,'RETAINED'],['Ayush Badoni','BAT','IND',0,'RETAINED'],['Mohsin Khan','FA','IND',0,'RETAINED'],['Sam Curran','AR','ENG',240,'TRADED'],['Abdul Samad','BAT','IND',0,'RETAINED'],['Akash Singh','FA','IND',0,'RETAINED'],['Akshat Raghuwanshi','BAT','IND',0,'RETAINED'],['Arjun Tendulkar','AR','IND',0,'RETAINED'],['Arshin Kulkarni','AR','IND',0,'RETAINED'],['Digvesh Rathi','SP','IND',0,'RETAINED'],['Mukul Choudhary','WK','IND',0,'RETAINED'],['Prince Yadav','FA','IND',0,'RETAINED'],['Shahbaz Ahmed','AR','IND',0,'RETAINED']],
+      MI: [['Arshdeep Singh','FA','IND',1800,'TRADED'],['Jasprit Bumrah','FA','IND',0,'RETAINED'],['Suryakumar Yadav','BAT','IND',0,'RETAINED'],['Rohit Sharma','BAT','IND',0,'RETAINED'],['Tilak Varma','BAT','IND',0,'RETAINED'],['Naman Dhir','AR','IND',0,'RETAINED'],['Shardul Thakur','AR','IND',0,'RETAINED'],['Ashwani Kumar','FA','IND',0,'RETAINED'],['Corbin Bosch','AR','SA',0,'RETAINED'],['Mitchell Santner','AR','NZ',0,'RETAINED'],['Quinton de Kock','WK','SA',0,'RETAINED'],['Ryan Rickelton','WK','SA',0,'RETAINED'],['Sherfane Rutherford','BAT','WI',0,'RETAINED'],['Will Jacks','AR','ENG',0,'RETAINED'],['Raghu Sharma','SP','IND',0,'RETAINED'],['Raj Angad Bawa','AR','IND',0,'RETAINED']],
+      PBKS: [['Shreyas Iyer','BAT','IND',0,'RETAINED'],['Hardik Pandya','AR','IND',1800,'TRADED'],['Yuzvendra Chahal','SP','IND',0,'RETAINED'],['Prabhsimran Singh','WK','IND',0,'RETAINED'],['Azmatullah Omarzai','AR','AFG',0,'RETAINED'],['Ben Dwarshuis','FA','AUS',0,'RETAINED'],['Cooper Connolly','AR','AUS',0,'RETAINED'],['Gurnoor Singh Brar','FA','IND',130,'TRADED'],['Harnoor Pannu','BAT','IND',0,'RETAINED'],['Lockie Ferguson','FA','NZ',0,'RETAINED'],['Marcus Stoinis','AR','AUS',0,'RETAINED'],['Musheer Khan','AR','IND',0,'RETAINED'],['Priyansh Arya','BAT','IND',0,'RETAINED'],['Shashank Singh','AR','IND',0,'RETAINED'],['Vishnu Vinod','WK','IND',0,'RETAINED'],['Vyshak Vijaykumar','FA','IND',0,'RETAINED'],['Xavier Bartlett','FA','AUS',0,'RETAINED'],['Yash Thakur','FA','IND',0,'RETAINED'],['Harpreet Brar','AR','IND',0,'RETAINED']],
+      RCB: [['Virat Kohli','BAT','IND',0,'RETAINED'],['Rajat Patidar','BAT','IND',0,'RETAINED'],['Phil Salt','WK','ENG',0,'RETAINED'],['Josh Hazlewood','FA','AUS',0,'RETAINED'],['Bhuvneshwar Kumar','FA','IND',0,'RETAINED'],['Jitesh Sharma','WK','IND',0,'RETAINED'],['Krunal Pandya','AR','IND',0,'RETAINED'],['Devdutt Padikkal','BAT','IND',0,'RETAINED'],['Tim David','BAT','AUS',0,'RETAINED'],['Abhinandan Singh','FA','IND',0,'RETAINED'],['Jacob Duffy','FA','NZ',0,'RETAINED'],['Jordan Cox','WK','ENG',0,'RETAINED'],['Kanishk Chouhan','AR','IND',0,'RETAINED'],['Nuwan Thushara','FA','SL',0,'RETAINED'],['Rasikh Dar','FA','IND',0,'RETAINED'],['Romario Shepherd','AR','WI',0,'RETAINED'],['Suyash Sharma','SP','IND',0,'RETAINED'],['Venkatesh Iyer','AR','IND',0,'RETAINED'],['Vicky Ostwal','SP','IND',0,'RETAINED'],['Yash Dayal','FA','IND',0,'RETAINED']],
+      RR: [['Yashasvi Jaiswal','BAT','IND',0,'RETAINED'],['Ravindra Jadeja','AR','IND',0,'RETAINED'],['Dhruv Jurel','WK','IND',0,'RETAINED'],['Riyan Parag','AR','IND',0,'RETAINED'],['Jofra Archer','FA','ENG',0,'RETAINED'],['Mohammed Shami','FA','IND',800,'TRADED'],['Ravi Bishnoi','SP','IND',0,'RETAINED'],['Sandeep Sharma','FA','IND',0,'RETAINED'],['Nandre Burger','FA','SA',0,'RETAINED'],['Manimaran Siddharth','SP','IND',75,'TRADED'],['Dasun Shanaka','AR','SL',0,'RETAINED'],['Donovan Ferreira','WK','SA',0,'RETAINED'],['Lhuan-dre Pretorius','WK','SA',0,'RETAINED'],['Shubham Dubey','BAT','IND',0,'RETAINED'],['Sushant Mishra','FA','IND',0,'RETAINED'],['Vaibhav Sooryavanshi','BAT','IND',0,'RETAINED'],['Aman Rao Perala','BAT','IND',0,'RETAINED'],['Brijesh Sharma','FA','IND',0,'RETAINED'],['Yash Raj Punja','SP','IND',0,'RETAINED']],
+      SRH: [['Heinrich Klaasen','WK','SA',0,'RETAINED'],['Pat Cummins','FA','AUS',0,'RETAINED'],['Abhishek Sharma','AR','IND',0,'RETAINED'],['Ishan Kishan','WK','IND',0,'RETAINED'],['Nitish Kumar Reddy','AR','IND',0,'RETAINED'],['T. Natarajan','FA','IND',500,'TRADED'],['Khaleel Ahmed','FA','IND',480,'TRADED'],['Nathan Ellis','FA','AUS',200,'TRADED'],['Salil Arora','WK','IND',0,'RETAINED'],['Eshan Malinga','FA','SL',0,'RETAINED'],['Brydon Carse','AR','ENG',0,'RETAINED'],['Aniket Verma','BAT','IND',0,'RETAINED'],['Harsh Dubey','AR','IND',0,'RETAINED'],['Krains Fuletra','SP','IND',0,'RETAINED'],['Praful Hinge','FA','IND',0,'RETAINED'],['Sakib Hussain','FA','IND',0,'RETAINED'],['Shivang Kumar','AR','IND',0,'RETAINED'],['Smaran Ravichandran','BAT','IND',0,'RETAINED']]
+    };
+
+    var WPL_RETAINED_2027 = {
+      'DC-W': [['Shafali Verma','BAT','IND',220,'RETAINED'],['Marizanne Kapp','AR','SA',220,'RETAINED'],['Jemimah Rodrigues','BAT','IND',220,'RETAINED'],['Annabel Sutherland','AR','AUS',220,'RETAINED'],['Chinelle Henry','AR','WI',130,'RETAINED'],['Nallapureddy Charani','AR','IND',130,'RETAINED'],['Laura Wolvaardt','BAT','SA',110,'RETAINED'],['Niki Prasad','BAT','IND',50,'RETAINED'],['Minnu Mani','AR','IND',40,'RETAINED'],['Nandani Sharma','FA','IND',20,'RETAINED'],['Deeya Yadav','BAT','IND',10,'RETAINED'],['Mamatha Madiwala','WK','IND',10,'RETAINED'],['Lucy Hamilton','AR','AUS',10,'RETAINED']],
+      'GG': [['Ashleigh Gardner','AR','AUS',350,'RETAINED'],['Beth Mooney','WK','AUS',250,'RETAINED'],['Sophie Devine','AR','NZ',200,'RETAINED'],['Georgia Wareham','AR','AUS',100,'RETAINED'],['Bharti Fulmali','BAT','IND',70,'RETAINED'],['Kashvee Gautam','AR','IND',65,'RETAINED'],['Renuka Singh','FA','IND',60,'RETAINED'],['Kim Garth','AR','AUS',50,'RETAINED'],['Yastika Bhatia','WK','IND',50,'RETAINED'],['Anushka Sharma','AR','IND',45,'RETAINED'],['Tanuja Kanwar','AR','IND',45,'RETAINED'],['Rajeshwari Gayakwad','SP','IND',40,'RETAINED'],['Kanika Ahuja','AR','IND',30,'RETAINED'],['Happy Kumari','FA','IND',10,'RETAINED'],['Jintimani Kalita','AR','IND',10,'RETAINED']],
+      'MI-W': [['Nat Sciver-Brunt','AR','ENG',350,'RETAINED'],['Amelia Kerr','AR','NZ',300,'RETAINED'],['Harmanpreet Kaur','BAT','IND',250,'RETAINED'],['Hayley Matthews','AR','WI',175,'RETAINED'],['Amanjot Kaur','AR','IND',100,'RETAINED'],['Sajeevan Sajana','AR','IND',75,'RETAINED'],['Shabnim Ismail','FA','SA',60,'RETAINED'],['Vaishnavi Sharma','AR','IND',30,'RETAINED'],['Nicola Carey','AR','AUS',30,'RETAINED'],['Sanskriti Gupta','AR','IND',20,'RETAINED'],['Rahila Firdous','WK','IND',10,'RETAINED'],['Tara Norris','FA','USA',10,'TRADED']],
+      'RCB-W': [['Smriti Mandhana','BAT','IND',350,'RETAINED'],['Richa Ghosh','WK','IND',275,'RETAINED'],['Ellyse Perry','AR','AUS',200,'RETAINED'],['Lauren Bell','FA','ENG',90,'RETAINED'],['Pooja Vastrakar','AR','IND',85,'RETAINED'],['Arundhati Reddy','AR','IND',75,'RETAINED'],['Radha Yadav','AR','IND',65,'RETAINED'],['Nadine de Klerk','AR','SA',65,'RETAINED'],['Shreyanka Patil','SP','IND',60,'RETAINED'],['Georgia Voll','BAT','AUS',60,'RETAINED'],['Sayali Satghare','AR','IND',30,'RETAINED'],['Prema Rawat','AR','IND',20,'RETAINED'],['Prathyoosha Kumar','WK','IND',10,'RETAINED']],
+      'UPW': [['Deepti Sharma','AR','IND',320,'RETAINED'],['Shikha Pandey','AR','IND',240,'RETAINED'],['Meg Lanning','BAT','AUS',190,'RETAINED'],['Phoebe Litchfield','BAT','AUS',120,'RETAINED'],['Sophie Ecclestone','SP','ENG',85,'RETAINED'],['Harleen Deol','AR','IND',50,'RETAINED'],['Pratika Rawal','AR','IND',50,'RETAINED'],['Kranti Gaud','FA','IND',50,'RETAINED'],['Simran Shaikh','BAT','IND',10,'RETAINED'],['Shipra Giri','WK','IND',10,'RETAINED']]
+    };
+
+    var IPL_2027_SETS = [
+      { set: 'BA1', name: 'Capped Batters 1', players: [['Mayank Agarwal','Batter','IND',75,'Capped'],['Devon Conway','Batter','NZ',200,'Capped'],['Karun Nair','Batter','IND',75,'Capped'],['Shimron Hetmyer','Batter','WI',200,'Capped'],['Sineth Jayawardena','Batter','SL',75,'Capped'],['Daryl Mitchell','Batter','NZ',200,'Capped'],['Bevon Jacobs','Batter','NZ',200,'Capped'],['Pathum Nissanka','Batter','SL',75,'Capped']] },
+      { set: 'AL1', name: 'Capped All-Rounders 1', players: [['Ben Stokes','All-Rounder','ENG',200,'Capped'],['Deepak Hooda','All-Rounder','IND',75,'Capped'],['Dian Forrester','All-Rounder','SA',75,'Capped'],['Duan Jansen','All-Rounder','SA',100,'Capped'],['Nathan Smith','All-Rounder','NZ',100,'Capped'],['Rachin Ravindra','All-Rounder','NZ',200,'Capped'],['Shamar Springer','All-Rounder','WI',75,'Capped'],['Wanindu Hasaranga','All-Rounder','SL',200,'Capped']] },
+      { set: 'WK1', name: 'Capped Wicketkeepers 1', players: [['Rahmanullah Gurbaz','Wicketkeeper','AFG',200,'Capped'],['Connor Esterhuizen','Wicketkeeper','SA',75,'Capped'],['Rahul Tripathi','Wicketkeeper','IND',75,'Capped'],['Shai Hope','Wicketkeeper','WI',200,'Capped'],['Sam Harper','Wicketkeeper','AUS',75,'Capped']] },
+      { set: 'FA1', name: 'Capped Fast Bowlers 1', players: [['Akash Deep','Bowler','IND',100,'Capped'],['Anrich Nortje','Bowler','SA',200,'Capped'],['Avesh Khan','Bowler','IND',200,'Capped'],['Deepak Chahar','Bowler','IND',200,'Capped'],['Jaydev Unadkat','Bowler','IND',100,'Capped'],['Matheesha Pathirana','Bowler','SL',200,'Capped'],['Trent Boult','Bowler','NZ',200,'Capped'],['Tushar Deshpande','Bowler','IND',100,'Capped']] },
+      { set: 'SP1', name: 'Capped Spinners 1', players: [['Allah Mohammad Ghazanfar','Bowler','AFG',150,'Capped'],['Arab Gul','Bowler','AFG',75,'Capped'],['Maheesh Theekshana','Bowler','SL',100,'Capped'],['Mujeeb Ur Rahman','Bowler','AFG',200,'Capped']] },
+      { set: 'UBA1', name: 'Uncapped Batters 1', players: [['Himmat Singh','Batter','IND',30,'Uncapped'],['Mahipal Lomror','Batter','IND',40,'Uncapped'],['Nitish Rana','Batter','IND',50,'Uncapped'],['Sahil Parakh','Batter','IND',30,'Uncapped'],['Shahrukh Khan','Batter','IND',30,'Uncapped'],['Uday Saharan','Batter','IND',30,'Uncapped'],['Yash Dhull','Batter','IND',30,'Uncapped'],['Abhinav Manohar','Batter','IND',30,'Uncapped'],['Atharva Taide','Batter','IND',30,'Uncapped'],['Swastik Chhikara','Batter','IND',30,'Uncapped'],['Aaryavir Sehwag','Batter','IND',30,'Uncapped'],['Vihaan Malhotra','Batter','IND',30,'Uncapped']] },
+      { set: 'UAL1', name: 'Uncapped All-Rounders 1', players: [['Khilan Patel','All-Rounder','IND',30,'Uncapped'],['Krish Bhagat','All-Rounder','IND',30,'Uncapped'],['Nehal Wadhera','All-Rounder','IND',30,'Uncapped'],['Prashant Veer','All-Rounder','IND',30,'Uncapped'],['Manvanth Kumar','All-Rounder','IND',30,'Uncapped'],['Yudhvir Singh','All-Rounder','IND',30,'Uncapped'],['Sanvir Singh','All-Rounder','IND',30,'Uncapped'],['Swapnil Singh','All-Rounder','IND',30,'Uncapped'],['Tanush Kotian','All-Rounder','IND',30,'Uncapped'],['Hrithik Shokeen','All-Rounder','IND',30,'Uncapped']] },
+      { set: 'UWK1', name: 'Uncapped Wicketkeepers 1', players: [['Abishek Porel','Wicketkeeper','IND',40,'Uncapped'],['Mohammed Azharuddeen','Wicketkeeper','IND',30,'Uncapped'],['Ravi Singh','Wicketkeeper','IND',30,'Uncapped'],['Tejasvi Dahiya','Wicketkeeper','IND',30,'Uncapped'],['Andries Gous','Wicketkeeper','USA',50,'Associate'],['Robin Minz','Wicketkeeper','IND',30,'Uncapped'],['Aryan Juyal','Wicketkeeper','IND',30,'Uncapped'],['Harvik Desai','Wicketkeeper','IND',30,'Uncapped']] },
+      { set: 'UFA1', name: 'Uncapped Fast Bowlers 1', players: [['Abhilash Shetty','Bowler','IND',30,'Uncapped'],['Naman Tiwari','Bowler','IND',30,'Uncapped'],['Raj Limbani','Bowler','IND',30,'Uncapped'],['Satyanarayana Raju','Bowler','IND',30,'Uncapped'],['Chetan Sakariya','Bowler','IND',30,'Uncapped'],['Ishant Sharma','Bowler','IND',50,'Uncapped'],['Simarjeet Singh','Bowler','IND',30,'Uncapped'],['Navdeep Saini','Bowler','IND',50,'Uncapped'],['Vidwath Kaverappa','Bowler','IND',30,'Uncapped']] },
+      { set: 'USP1', name: 'Uncapped Spinners 1', players: [['Kumar Kartikeya','Bowler','IND',30,'Uncapped'],['Mayank Markande','Bowler','IND',30,'Uncapped'],['Vignesh Puthur','Bowler','IND',30,'Uncapped'],['Mohit Rathee','Bowler','IND',30,'Uncapped'],['Vishal Nishad','Bowler','IND',30,'Uncapped'],['Jhathavedh Subramanyan','Bowler','IND',30,'Uncapped']] },
+      { set: 'AL2', name: 'Capped All-Rounders 2', players: [['Dan Lawrence','All-Rounder','ENG',200,'Capped'],['James Coles','All-Rounder','ENG',75,'Capped'],['Keemo Paul','All-Rounder','WI',150,'Capped'],['Tom Curran','All-Rounder','ENG',200,'Capped'],['Wiaan Mulder','All-Rounder','SA',200,'Capped'],['Daniel Sams','All-Rounder','AUS',150,'Capped'],['Mohammad Nabi','All-Rounder','AFG',100,'Capped'],['Roston Chase','All-Rounder','WI',75,'Capped'],['Dunith Wellalage','All-Rounder','SL',100,'Capped'],['George Linde','All-Rounder','SA',125,'Capped']] },
+      { set: 'FA2', name: 'Capped Fast Bowlers 2', players: [['Kuldeep Sen','Bowler','IND',75,'Capped'],['Mahli Beardman','Bowler','AUS',200,'Capped'],['Shamar Joseph','Bowler','WI',75,'Capped'],['Shivam Mavi','Bowler','IND',75,'Capped'],['Sonny Baker','Bowler','ENG',200,'Capped'],['Spencer Johnson','Bowler','AUS',200,'Capped'],['Umran Malik','Bowler','IND',75,'Capped'],['Adam Milne','Bowler','NZ',200,'Capped'],['Blessing Muzarabani','Bowler','ZIM',75,'Capped'],['Fazalhaq Farooqi','Bowler','AFG',200,'Capped'],['Gerald Coetzee','Bowler','SA',200,'Capped'],['Will O\'Rourke','Bowler','NZ',200,'Capped'],['Umesh Yadav','Bowler','IND',100,'Capped'],['Dushmantha Chameera','Bowler','SL',100,'Capped'],['Kwena Maphaka','Bowler','SA',75,'Capped'],['Reece Topley','Bowler','ENG',75,'Capped'],['Taskin Ahmed','Bowler','BAN',75,'Capped'],['Nahid Rana','Bowler','BAN',200,'Capped']] },
+      { set: 'BA2', name: 'Capped Batters 2', players: [['Shamim Hossain','Batter','BAN',75,'Capped'],['Jordan Hermann','Batter','SA',75,'Capped'],['Tim Robinson','Batter','NZ',75,'Capped'],['Pavan Rathnayake','Batter','SL',75,'Capped'],['Tawhid Hridoy','Batter','BAN',75,'Capped']] }
+    ];
+
+    var IPL_LEGENDS_SETS = [
+      { set: 'LM1', name: 'Marquee Legends 1', players: [['Virat Kohli','Batter','IND',200,'Legend'],['MS Dhoni','Wicketkeeper','IND',200,'Legend'],['Rohit Sharma','Batter','IND',200,'Legend'],['AB de Villiers','Batter','SA',200,'Legend'],['Chris Gayle','Batter','WI',200,'Legend'],['Jasprit Bumrah','Bowler','IND',200,'Legend'],['Lasith Malinga','Bowler','SL',200,'Legend'],['Suresh Raina','Batter','IND',200,'Legend']] },
+      { set: 'LM2', name: 'Marquee Legends 2', players: [['David Warner','Batter','AUS',200,'Legend'],['Sunil Narine','All-Rounder','WI',200,'Legend'],['Andre Russell','All-Rounder','WI',200,'Legend'],['Kieron Pollard','All-Rounder','WI',200,'Legend'],['Shane Watson','All-Rounder','AUS',200,'Legend'],['Rashid Khan','Bowler','AFG',200,'Legend'],['Ravindra Jadeja','All-Rounder','IND',200,'Legend'],['Yuzvendra Chahal','Bowler','IND',200,'Legend']] },
+      { set: 'LBA1', name: 'Iconic Batters', players: [['Virender Sehwag','Batter','IND',150,'Legend'],['Sachin Tendulkar','Batter','IND',200,'Legend'],['Gautam Gambhir','Batter','IND',150,'Legend'],['Shikhar Dhawan','Batter','IND',150,'Legend'],['Yuvraj Singh','All-Rounder','IND',200,'Legend'],['Kevin Pietersen','Batter','ENG',150,'Legend'],['Suryakumar Yadav','Batter','IND',200,'Legend'],['Faf du Plessis','Batter','SA',150,'Legend']] },
+      { set: 'LAL1', name: 'Legendary All-Rounders', players: [['Hardik Pandya','All-Rounder','IND',200,'Legend'],['Dwayne Bravo','All-Rounder','WI',200,'Legend'],['Jacques Kallis','All-Rounder','SA',200,'Legend'],['Ben Stokes','All-Rounder','ENG',200,'Legend'],['Glenn Maxwell','All-Rounder','AUS',200,'Legend'],['Yusuf Pathan','All-Rounder','IND',150,'Legend'],['Albie Morkel','All-Rounder','SA',100,'Legend'],['Shakib Al Hasan','All-Rounder','BAN',150,'Legend']] },
+      { set: 'LWK1', name: 'Legendary Wicketkeepers', players: [['Adam Gilchrist','Wicketkeeper','AUS',200,'Legend'],['Brendon McCullum','Wicketkeeper','NZ',150,'Legend'],['Rishabh Pant','Wicketkeeper','IND',200,'Legend'],['KL Rahul','Wicketkeeper','IND',200,'Legend'],['Dinesh Karthik','Wicketkeeper','IND',150,'Legend'],['Robin Uthappa','Wicketkeeper','IND',150,'Legend'],['Quinton de Kock','Wicketkeeper','SA',150,'Legend'],['Jos Buttler','Wicketkeeper','ENG',200,'Legend']] },
+      { set: 'LFA1', name: 'Legendary Pacers', players: [['Dale Steyn','Bowler','SA',200,'Legend'],['Mitchell Starc','Bowler','AUS',200,'Legend'],['Trent Boult','Bowler','NZ',200,'Legend'],['Bhuvneshwar Kumar','Bowler','IND',200,'Legend'],['Zaheer Khan','Bowler','IND',150,'Legend'],['Pat Cummins','Bowler','AUS',200,'Legend'],['Kagiso Rabada','Bowler','SA',200,'Legend'],['Mohammed Shami','Bowler','IND',200,'Legend']] },
+      { set: 'LSP1', name: 'Legendary Spinners', players: [['Shane Warne','Bowler','AUS',200,'Legend'],['Muttiah Muralitharan','Bowler','SL',200,'Legend'],['Harbhajan Singh','Bowler','IND',150,'Legend'],['Ravichandran Ashwin','Bowler','IND',200,'Legend'],['Anil Kumble','Bowler','IND',150,'Legend'],['Amit Mishra','Bowler','IND',150,'Legend'],['Imran Tahir','Bowler','SA',150,'Legend'],['Kuldeep Yadav','Bowler','IND',200,'Legend']] },
+      { set: 'LCH1', name: 'IPL Cult Heroes', players: [['Chris Morris','All-Rounder','SA',100,'Legend'],['Shaun Marsh','Batter','AUS',100,'Legend'],['Praveen Kumar','Bowler','IND',100,'Legend'],['Sandeep Sharma','Bowler','IND',100,'Legend'],['Ashish Nehra','Bowler','IND',150,'Legend'],['Ambati Rayudu','Batter','IND',150,'Legend'],['Manish Pandey','Batter','IND',100,'Legend'],['Lakshmipathy Balaji','Bowler','IND',100,'Legend']] }
+    ];
+
+    var WPL_2027_SETS = [
+      { set: 'BA1', name: 'Capped Batters 1', players: [['Raghvi Bist','Batter','IND',30,'Capped'],['Sophia Dunkley','Batter','ENG',50,'Capped'],['Tejal Hasabnis','Batter','IND',30,'Capped'],['G. Kamalini','Batter','IND',40,'Capped'],['Kiran Navgire','Batter','IND',40,'Capped'],['Ayushi Soni','Batter','IND',30,'Capped']] },
+      { set: 'AL1', name: 'Capped All-Rounders 1', players: [['Chamari Athapaththu','All-Rounder','SL',30,'Capped'],['Grace Harris','All-Rounder','AUS',30,'Capped'],['Sophie Molineux','All-Rounder','AUS',50,'Capped'],['Orla Prendergast','All-Rounder','IRE',30,'Capped'],['Sneh Rana','All-Rounder','IND',30,'Capped']] },
+      { set: 'WK1', name: 'Capped Wicketkeepers 1', players: [['Taniyaa Bhatia','Wicketkeeper','IND',30,'Capped'],['Uma Chetry','Wicketkeeper','IND',30,'Capped'],['Nuzhat Parween','Wicketkeeper','IND',30,'Capped'],['Sushma Verma','Wicketkeeper','IND',30,'Capped']] },
+      { set: 'FA1', name: 'Capped Fast Bowlers 1', players: [['Mithali Ayodya','Bowler','SL',30,'Capped'],['Rosemary Mair','Bowler','NZ',30,'Capped'],['Titas Sadhu','Bowler','IND',30,'Capped'],['Saima Thakor','Bowler','IND',30,'Capped'],['Tayla Vlaeminck','Bowler','AUS',30,'Capped']] },
+      { set: 'SP1', name: 'Capped Spinners 1', players: [['Saika Ishaque','Bowler','IND',30,'Capped'],['Priya Mishra','Bowler','IND',30,'Capped'],['Nonkululeko Mlaba','Bowler','SA',30,'Capped'],['Asha Sobhana','Bowler','IND',30,'Capped']] },
+      { set: 'AL2', name: 'Capped All-Rounders 2', players: [['Annerie Dercksen','All-Rounder','SA',30,'Capped'],['Heather Graham','All-Rounder','AUS',40,'Capped'],['Jess Jonassen','All-Rounder','AUS',40,'Capped'],['Kayla Reyneke','All-Rounder','SA',30,'Capped'],['Chloe Tryon','All-Rounder','SA',30,'Capped']] },
+      { set: 'UBA1', name: 'Uncapped Batters 1', players: [['Vrinda Dinesh','Batter','IND',10,'Uncapped'],['Humairaa Kaazi','Batter','IND',10,'Uncapped'],['Disha Kasat','Batter','IND',10,'Uncapped'],['Gautami Naik','Batter','IND',10,'Uncapped'],['Shweta Sehrawat','Batter','IND',10,'Uncapped'],['Purvaja Verlekar','Batter','IND',10,'Uncapped']] },
+      { set: 'UAL1', name: 'Uncapped All-Rounders 1', players: [['Sujata Dey','All-Rounder','IND',10,'Uncapped'],['Tess Flintoff','All-Rounder','AUS',10,'Uncapped'],['Poonam Khemnar','All-Rounder','IND',10,'Uncapped'],['Charli Knott','All-Rounder','AUS',10,'Uncapped'],['Kathryn Bryce','All-Rounder','SCO',10,'Associate'],['Esha Oza','All-Rounder','UAE',10,'Associate'],['Gongadi Trisha','All-Rounder','IND',10,'Uncapped']] },
+      { set: 'UWK1', name: 'Uncapped Wicketkeepers 1', players: [['Bhavika Ahire','Wicketkeeper','IND',10,'Uncapped'],['Sarah Bryce','Wicketkeeper','SCO',10,'Associate'],['Latika Inamdar','Wicketkeeper','IND',10,'Uncapped'],['Babette De Leede','Wicketkeeper','NED',10,'Associate'],['Khushi Bhatia','Wicketkeeper','IND',10,'Uncapped']] },
+      { set: 'UFA1', name: 'Uncapped Fast Bowlers 1', players: [['Rima Ekka','Bowler','IND',10,'Uncapped'],['Shraddha Pokharkar','Bowler','IND',10,'Uncapped'],['Yashasri S','Bowler','IND',20,'Uncapped'],['Shabnam Shakil','Bowler','IND',10,'Uncapped'],['Eddla Srujana','Bowler','IND',10,'Uncapped']] },
+      { set: 'USP1', name: 'Uncapped Spinners 1', players: [['Samantha Bates','Bowler','AUS',10,'Uncapped'],['Bharti Rawal','Bowler','IND',10,'Uncapped'],['Parunika Sisodia','Bowler','IND',10,'Uncapped'],['Sonam Yadav','Bowler','IND',10,'Uncapped'],['Kirstie Gordon','Bowler','SCO',10,'Associate']] }
+    ];
+
+    /* PKL MEGA AUCTION — STRICTLY Cat A / Cat B / Cat C / Cat D badges ONLY */
+    var PKL_MEGA_SETS = [
+      { set: 'CA-R', name: 'Cat A — Star Raiders', players: [['Devank Dalal','Raider','IND',30,'Cat A'],['Pawan Sehrawat','Raider','IND',30,'Cat A'],['Ashu Malik','Raider','IND',30,'Cat A'],['Arjun Deshwal','Raider','IND',30,'Cat A'],['Naveen Kumar','Raider','IND',30,'Cat A'],['Sachin Tanwar','Raider','IND',30,'Cat A'],['Maninder Singh','Raider','IND',30,'Cat A'],['Pardeep Narwal','Raider','IND',30,'Cat A']] },
+      { set: 'CA-D', name: 'Cat A — Star Defenders', players: [['Mohammadreza Shadloui','All-Rounder','IRN',30,'Cat A'],['Fazel Atrachali','Defender','IRN',30,'Cat A'],['Yogesh Dahiya','Defender','IND',30,'Cat A'],['Jaideep Dahiya','Defender','IND',30,'Cat A'],['Sunil Kumar','Defender','IND',30,'Cat A'],['Krishan Dhull','Defender','IND',30,'Cat A'],['Nitesh Kumar','Defender','IND',30,'Cat A'],['Surjeet Singh','Defender','IND',30,'Cat A']] },
+      { set: 'CA-A', name: 'Cat A — All-Rounders', players: [['Aslam Inamdar','All-Rounder','IND',30,'Cat A'],['Bharat Hooda','All-Rounder','IND',30,'Cat A'],['Vijay Malik','All-Rounder','IND',30,'Cat A'],['Rohit Gulia','All-Rounder','IND',30,'Cat A'],['Sandeep Narwal','All-Rounder','IND',30,'Cat A'],['Deepak Niwas Hooda','All-Rounder','IND',30,'Cat A']] },
+      { set: 'CB-R', name: 'Cat B — Raiders', players: [['Ayan Lohchab','Raider','IND',20,'Cat B'],['Ajit Chouhan','Raider','IND',20,'Cat B'],['Guman Singh','Raider','IND',20,'Cat B'],['Akash Shinde','Raider','IND',20,'Cat B'],['Mohit Goyat','Raider','IND',20,'Cat B'],['Siddharth Desai','Raider','IND',20,'Cat B'],['Vikash Kandola','Raider','IND',20,'Cat B'],['Rahul Chaudhari','Raider','IND',20,'Cat B']] },
+      { set: 'CB-D', name: 'Cat B — Defenders', players: [['Saurabh Nandal','Defender','IND',20,'Cat B'],['Sumit Sangwan','Defender','IND',20,'Cat B'],['Shubham Shinde','Defender','IND',20,'Cat B'],['Sahil Gulia','Defender','IND',20,'Cat B'],['Sagar Rathee','Defender','IND',20,'Cat B'],['Rahul Sethpal','Defender','IND',20,'Cat B'],['Gaurav Khatri','Defender','IND',20,'Cat B'],['Ankit Jaglan','Defender','IND',20,'Cat B']] },
+      { set: 'CC-R', name: 'Cat C — Raiders & Overseas', players: [['Jang Kun Lee','Raider','KOR',13,'Cat C'],['Alireza Mirzaeian','Raider','IRN',13,'Cat C'],['Chandran Ranjit','Raider','IND',13,'Cat C'],['Shrikant Jadhav','Raider','IND',13,'Cat C'],['Prashanth Kumar Rai','Raider','IND',13,'Cat C'],['Monu Goyat','Raider','IND',13,'Cat C'],['Nitin Rawal','All-Rounder','IND',13,'Cat C'],['Vikas Jaglan','All-Rounder','IND',13,'Cat C']] },
+      { set: 'CC-D', name: 'Cat C — Defenders & All-Rounders', players: [['Mohammad Nabibakhsh','All-Rounder','IRN',13,'Cat C'],['Amir Hossein Bastami','Defender','IRN',13,'Cat C'],['Milad Jabbari','Defender','IRN',13,'Cat C'],['Ravinder Pahal','Defender','IND',13,'Cat C'],['Vishal Bharadwaj','Defender','IND',13,'Cat C'],['Amit Hooda','Defender','IND',13,'Cat C'],['Sandeep Dhull','Defender','IND',13,'Cat C'],['Girish Maruti Ernak','Defender','IND',13,'Cat C']] },
+      { set: 'CD-M', name: 'Cat D — Emerging Talent', players: [['Hitesh Gulia','Defender','IND',9,'Cat D'],['Sanket Sawant','Defender','IND',9,'Cat D'],['Arkham Shaikh','All-Rounder','IND',9,'Cat D'],['Nitin Dhankar','Raider','IND',9,'Cat D'],['Rohan Singh','Raider','IND',9,'Cat D'],['Ghanashyam Magar','Raider','NEP',9,'Cat D'],['Mizanur Rahman','Raider','BAN',9,'Cat D'],['David Mosambayi','All-Rounder','KEN',9,'Cat D']] }
+    ];
+
+    function expandSetsToQueue(sets) {
+      var queue = [];
+      var id = 1;
+      sets.forEach(function(s) {
+        var shuffled = shuffleArray(s.players);
+        shuffled.forEach(function(p) {
+          queue.push({
+            id: id++, set: s.set, setName: s.name,
+            name: p[0], role: p[1], country: p[2] || 'IND',
+            base: p[3], tag: p[4] || '',
+            status: 'upcoming', soldTo: null, soldPrice: 0
+          });
+        });
+      });
+      return queue;
+    }
+
+    function buildAuctionQueue(league, mode) {
+      if (league === 'PKL') return expandSetsToQueue(PKL_MEGA_SETS);
+      if (league === 'WPL') {
+        if (mode === 'mini2027') return expandSetsToQueue(WPL_2027_SETS);
+        var wplRetSet = { set: 'M1', name: 'Marquee Stars', players: [] };
+        Object.keys(WPL_RETAINED_2027).forEach(function(tid) {
+          WPL_RETAINED_2027[tid].forEach(function(r) {
+            var base = r[3] >= 200 ? 50 : r[3] >= 80 ? 40 : r[3] >= 30 ? 30 : 10;
+            wplRetSet.players.push([r[0], r[1] === 'BAT' ? 'Batter' : r[1] === 'WK' ? 'Wicketkeeper' : r[1] === 'AR' ? 'All-Rounder' : 'Bowler', r[2], base, 'Capped']);
+          });
+        });
+        return expandSetsToQueue([wplRetSet].concat(WPL_2027_SETS));
+      }
+      if (mode === 'legends') return expandSetsToQueue(IPL_LEGENDS_SETS);
+      if (mode === 'mini2027') return expandSetsToQueue(IPL_2027_SETS);
+      var m1 = { set: 'M1', name: 'Marquee Stars', players: [] };
+      Object.keys(IPL_RETAINED_2027).forEach(function(tid) {
+        IPL_RETAINED_2027[tid].slice(0, 6).forEach(function(r) {
+          m1.players.push([r[0], r[1] === 'BAT' ? 'Batter' : r[1] === 'WK' ? 'Wicketkeeper' : r[1] === 'AR' ? 'All-Rounder' : 'Bowler', r[2], 200, 'Capped']);
+        });
+      });
+      return expandSetsToQueue([m1].concat(IPL_2027_SETS));
+    }
+
+    function buildTeamsForRoom(league, mode) {
+      var lg = LEAGUES[league];
+      return lg.teams.map(function(t) {
+        var purse = mode === 'mini2027' && t.miniPurse != null ? t.miniPurse : t.megaPurse;
+        var retainedRaw = [];
+        if (mode === 'mini2027') {
+          if (league === 'IPL' && IPL_RETAINED_2027[t.id]) retainedRaw = IPL_RETAINED_2027[t.id];
+          if (league === 'WPL' && WPL_RETAINED_2027[t.id]) retainedRaw = WPL_RETAINED_2027[t.id];
+        }
+        var squad = retainedRaw.map(function(r) {
+          return {
+            name: r[0],
+            role: r[1] === 'BAT' ? 'Batter' : r[1] === 'WK' ? 'Wicketkeeper' : r[1] === 'AR' ? 'All-Rounder' : 'Bowler',
+            country: r[2],
+            price: r[3] || 0,
+            tag: r[4] || 'RETAINED',
+            isRetained: true
+          };
+        });
+        return {
+          id: t.id, short: t.short, name: t.name, color: t.color, text: t.text,
+          logoUrl: t.logoUrl, logoBackup: t.logoBackup || '',
+          purse: purse, initialPurse: purse,
+          squad: squad,
+          owner: null, ownerId: null, isAI: false
+        };
+      });
+    }
+
+    /* =========================================================================
+       7. APP STATE & DEMO PRACTICE ROOMS
+       ========================================================================= */
+    var DEMO_ROOMS = [
+      { code: 'OPEN27', name: 'IPL Mini 2027 Practice', league: 'IPL', mode: 'mini2027', status: 'lobby', players: 4, max: 10, host: 'BidArenaBot', full: false, isDemo: true },
+      { code: 'WPLM27', name: 'WPL Mini 2027 Practice', league: 'WPL', mode: 'mini2027', status: 'lobby', players: 2, max: 5, host: 'SmritiFan', full: false, isDemo: true },
+      { code: 'PKLM27', name: 'PKL Mega Practice', league: 'PKL', mode: 'mega', status: 'lobby', players: 6, max: 12, host: 'PawanRaid', full: false, isDemo: true },
+      { code: 'FULL99', name: 'IPL Mega Full Table', league: 'IPL', mode: 'mega', status: 'live', players: 10, max: 10, host: 'RohitX', full: true, isDemo: true }
+    ];
+
+    var state = {
+      view: 'home',
+      league: 'IPL',
+      homeTab: 'create',
+      createStep: 1,
+      createDraft: { name: '', mode: 'mini2027', privacy: 'public', role: 'owner', teamId: 'CSK', timerSec: 10, aiFill: true },
+      joinCodeInput: '',
+      joinNameInput: '',
+      lobbyTab: 'chat',
+      arenaTab: 'activity',
+      setsSearch: '',
+      room: null,
+      liveRooms: [],
+      liveRoomsLoading: false,
+      liveRoomsError: '',
+      photoIdx: 0
+    };
+
+    var tickTimer = null;
+    var aiTimer = null;
+    var photoTimer = null;
+
+    function isRoomHost(room) {
+      return !!(room && room.hostId === CLIENT_ID);
+    }
+
+    /* =========================================================================
+       8. SUPABASE CLOUD SYNC, REALTIME BROADCAST & PRESENCE ENGINE
+       ========================================================================= */
+    function updateCloudPill() {
+      var dot = document.getElementById('cloud-status-dot');
+      var txt = document.getElementById('cloud-status-text');
+      if (!dot || !txt) return;
+      if (cloudState === 'live') {
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse';
+        txt.textContent = 'Live Cloud';
+      } else if (cloudState === 'syncing') {
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse';
+        txt.textContent = 'Syncing';
+      } else if (cloudState === 'ready') {
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-blue-400';
+        txt.textContent = 'Cloud Ready';
+      } else {
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-slate-500';
+        txt.textContent = 'Local Mode';
+      }
+    }
+
+    function buildRoomDbRow(room) {
+      var taken = room.teams.filter(function(t) { return !!t.owner; }).length;
+      var statusMap = room.status === 'finished' ? 'ended' : (room.paused && room.status === 'live' ? 'paused' : room.status);
+      return {
+        code: room.code,
+        name: (room.league + ' ' + modeLabel(room.mode) + ' · ' + room.hostName).slice(0, 60),
+        league: room.league,
+        mode: room.mode,
+        is_public: room.privacy === 'public',
+        status: statusMap,
+        host_name: room.hostName.slice(0, 40),
+        host_id: room.hostId,
+        timer_sec: [5, 7, 10, 15].indexOf(Number(room.timerSec)) >= 0 ? Number(room.timerSec) : 10,
+        max_teams: room.teams.length,
+        taken_teams: taken,
+        spectator_count: Math.max(0, liveOnlineCount - taken),
+        state_json: buildSyncSnapshot(room),
+        updated_at: new Date().toISOString()
+      };
+    }
+
+    function buildSyncSnapshot(room) {
+      return {
+        code: room.code,
+        league: room.league,
+        mode: room.mode,
+        privacy: room.privacy,
+        hostName: room.hostName,
+        hostId: room.hostId,
+        timerSec: room.timerSec,
+        aiFill: !!room.aiFill,
+        status: room.status,
+        paused: !!room.paused,
+        currentIndex: room.currentIndex,
+        currentBid: room.currentBid,
+        highestTeamId: room.highestTeamId,
+        timerEndAt: room.timerEndAt || 0,
+        countdown: room.countdown,
+        teams: room.teams,
+        queue: room.queue,
+        messages: (room.messages || []).slice(-120)
+      };
+    }
+
+    function persistRoomCloud(room) {
+      if (!sb || !room || room.isLocalDemo) return;
+      try {
+        var row = buildRoomDbRow(room);
+        sb.from('rooms').upsert(row, { onConflict: 'code' }).then(function(res) {
+          if (res && res.error) {
+            console.warn('Supabase room sync warning:', res.error.message);
+          }
+        });
+      } catch (e) {}
+    }
+
+    function cleanupExpiredCloudRooms() {
+      if (!sb) return;
+      try {
+        var cutoff = new Date(Date.now() - STORAGE_TTL_MS).toISOString();
+        sb.from('rooms').delete().lt('updated_at', cutoff).then(function() {});
+      } catch (e) {}
+    }
+
+    function fetchLiveRooms() {
+      if (!sb) {
+        state.liveRooms = [];
+        state.liveRoomsLoading = false;
+        render();
+        return;
+      }
+      state.liveRoomsLoading = true;
+      state.liveRoomsError = '';
+      if (state.view === 'rooms') render();
+
+      sb.from('rooms')
+        .select('code, name, league, mode, status, host_name, max_teams, taken_teams, spectator_count, updated_at')
+        .eq('is_public', true)
+        .in('status', ['lobby', 'live', 'paused'])
+        .order('updated_at', { ascending: false })
+        .limit(30)
+        .then(function(res) {
+          state.liveRoomsLoading = false;
+          if (res.error) {
+            state.liveRoomsError = res.error.message || 'Could not reach Supabase rooms table.';
+            cloudState = 'local';
+          } else {
+            state.liveRooms = res.data || [];
+            if (cloudState !== 'live') cloudState = 'ready';
+          }
+          updateCloudPill();
+          if (state.view === 'rooms') render();
+        })
+        .catch(function() {
+          state.liveRoomsLoading = false;
+          state.liveRoomsError = 'Offline or blocked connection.';
+          if (state.view === 'rooms') render();
+        });
+    }
+
+    function leaveRealtimeChannel() {
+      if (sb && activeChannel) {
+        try { sb.removeChannel(activeChannel); } catch (e) {}
+      }
+      activeChannel = null;
+      activeChannelCode = null;
+      liveOnlineCount = 1;
+      livePresenceUsers = [];
+      cloudState = sb ? 'ready' : 'local';
+      updateCloudPill();
+    }
+
+    function subscribeToRoom(room) {
+      if (!sb || !room || room.isLocalDemo) {
+        cloudState = sb ? 'ready' : 'local';
+        updateCloudPill();
+        return;
+      }
+      if (activeChannelCode === room.code && activeChannel) {
+        trackRoomPresence(room);
+        return;
+      }
+      leaveRealtimeChannel();
+      cloudState = 'syncing';
+      updateCloudPill();
+
+      var channelName = 'bidarena:room:' + room.code;
+      var ch = sb.channel(channelName, {
+        config: {
+          broadcast: { self: false },
+          presence: { key: CLIENT_ID }
+        }
+      });
+
+      ch.on('broadcast', { event: 'state_sync' }, function(payload) {
+        var snap = payload && payload.payload ? payload.payload : null;
+        if (!snap || !state.room || snap.code !== state.room.code) return;
+        applyRemoteSnapshot(snap);
+      });
+
+      ch.on('broadcast', { event: 'request_sync' }, function() {
+        if (state.room && isRoomHost(state.room)) {
+          broadcastStateSync(state.room);
+        }
+      });
+
+      ch.on('broadcast', { event: 'bid_req' }, function(payload) {
+        var p = payload && payload.payload ? payload.payload : null;
+        if (!p || !state.room || !isRoomHost(state.room)) return;
+        placeBid(p.teamId, false, true);
+      });
+
+      ch.on('broadcast', { event: 'claim_team' }, function(payload) {
+        var p = payload && payload.payload ? payload.payload : null;
+        if (!p || !state.room || !isRoomHost(state.room)) return;
+        hostProcessTeamClaim(p.teamId, p.userName, p.clientId);
+      });
+
+      ch.on('broadcast', { event: 'chat_msg' }, function(payload) {
+        var p = payload && payload.payload ? payload.payload : null;
+        if (!p || !state.room) return;
+        var t = state.room.teams.find(function(x) { return x.id === p.teamId; });
+        addMsg(state.room, 'chat', p.userName + ': ' + p.text, t);
+        StorageManager.saveActive(state.room);
+        if (isRoomHost(state.room)) persistRoomCloud(state.room);
+        render();
+      });
+
+      ch.on('presence', { event: 'sync' }, function() {
+        try {
+          var pState = ch.presenceState();
+          var users = [];
+          Object.keys(pState).forEach(function(k) {
+            if (pState[k] && pState[k][0]) users.push(pState[k][0]);
+          });
+          livePresenceUsers = users;
+          liveOnlineCount = Math.max(1, users.length);
+          var badge = document.getElementById('room-online-count');
+          if (badge) badge.textContent = liveOnlineCount + ' online';
+        } catch (e) {}
+      });
+
+      ch.subscribe(function(status) {
+        if (status === 'SUBSCRIBED') {
+          cloudState = 'live';
+          updateCloudPill();
+          trackRoomPresence(room);
+          if (!isRoomHost(room)) {
+            ch.send({ type: 'broadcast', event: 'request_sync', payload: { clientId: CLIENT_ID } });
+          }
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          cloudState = 'local';
+          updateCloudPill();
+        }
+      });
+
+      activeChannel = ch;
+      activeChannelCode = room.code;
+    }
+
+    function trackRoomPresence(room) {
+      if (!activeChannel || !room) return;
+      try {
+        activeChannel.track({
+          clientId: CLIENT_ID,
+          name: room.myName,
+          role: room.myRole,
+          teamId: room.myTeamId,
+          onlineAt: Date.now()
+        });
+      } catch (e) {}
+    }
+
+    function broadcastStateSync(room) {
+      if (!activeChannel || !room) return;
+      try {
+        activeChannel.send({
+          type: 'broadcast',
+          event: 'state_sync',
+          payload: buildSyncSnapshot(room)
+        });
+      } catch (e) {}
+    }
+
+    function applyRemoteSnapshot(snap) {
+      var r = state.room;
+      if (!r) return;
+      r.league = snap.league;
+      r.mode = snap.mode;
+      r.privacy = snap.privacy;
+      r.hostName = snap.hostName;
+      r.hostId = snap.hostId;
+      r.timerSec = snap.timerSec;
+      r.aiFill = snap.aiFill;
+      r.status = snap.status;
+      r.paused = snap.paused;
+      r.currentIndex = snap.currentIndex;
+      r.currentBid = snap.currentBid;
+      r.highestTeamId = snap.highestTeamId;
+      r.timerEndAt = snap.timerEndAt || 0;
+      r.countdown = snap.timerEndAt && !snap.paused
+        ? Math.max(0, Math.ceil((snap.timerEndAt - Date.now()) / 1000))
+        : snap.countdown;
+      r.teams = snap.teams || r.teams;
+      r.queue = snap.queue || r.queue;
+      r.messages = snap.messages || r.messages;
+
+      // Sync local ownership if Host confirmed our claim
+      var mine = r.teams.find(function(t) { return t.ownerId === CLIENT_ID; });
+      r.myTeamId = mine ? mine.id : null;
+      r.myRole = mine ? 'owner' : 'spectator';
+
+      if (r.status === 'finished') state.view = 'summary';
+      else if (r.status === 'live') {
+        state.view = 'arena';
+        startAuctionLoops();
+      } else {
+        state.view = 'lobby';
+      }
+
+      StorageManager.saveActive(r);
+      render();
+    }
+
+    /* =========================================================================
+       9. TOASTS & SEAMLESS BACKGROUND CONTROLLER
+       ========================================================================= */
+    function showToast(msg, tone) {
+      var c = document.getElementById('toast-container');
+      if (!c) return;
+      var el = document.createElement('div');
+      var bg = tone === 'red' ? 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+             : tone === 'green' ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
+             : tone === 'amber' ? 'bg-amber-950/95 border-amber-500/50 text-amber-100'
+             : 'bg-slate-900/95 border-blue-500/40 text-slate-100';
+      el.className = 'px-3.5 py-2.5 rounded-xl border text-xs font-semibold shadow-2xl pointer-events-auto transition-opacity duration-300 ' + bg;
+      el.textContent = msg;
+      c.appendChild(el);
+      setTimeout(function() {
+        el.style.opacity = '0';
+        setTimeout(function() { if (el.parentNode) el.parentNode.removeChild(el); }, 320);
+      }, 2800);
+    }
+
+    function syncBackdrop() {
+      var backdrop = document.getElementById('ambient-backdrop');
+      var mesh = document.getElementById('ambient-mesh');
+      var photo = document.getElementById('ambient-photo');
+      var wm = document.getElementById('ambient-watermark');
+      if (!backdrop || !mesh) return;
+
+      var inRoom = state.view === 'lobby' || state.view === 'arena' || state.view === 'summary';
+      var activeLgId = state.room && inRoom ? state.room.league : state.league;
+      var lg = LEAGUES[activeLgId] || LEAGUES.IPL;
+
+      mesh.style.background = lg.mesh;
+      if (wm) wm.textContent = lg.watermark;
+      backdrop.classList.toggle('in-room', inRoom);
+
+      if (!inRoom && photo) {
+        if (lg.photos && lg.photos.length) {
+          var nextUrl = lg.photos[state.photoIdx % lg.photos.length];
+          if (photo.getAttribute('src') !== nextUrl) {
+            photo.style.display = 'block';
+            photo.style.opacity = '0.34';
+            photo.src = nextUrl;
+          }
+        } else {
+          photo.style.display = 'none';
+        }
+      }
+    }
+
+    function startPhotoRotation() {
+      if (photoTimer) clearInterval(photoTimer);
+      photoTimer = setInterval(function() {
+        if (document.hidden) return;
+        if (state.view === 'lobby' || state.view === 'arena' || state.view === 'summary') return;
+        var lg = LEAGUES[state.league];
+        if (lg && lg.photos && lg.photos.length > 1) {
+          state.photoIdx = (state.photoIdx + 1) % lg.photos.length;
+          syncBackdrop();
+        }
+      }, 9500);
+    }
+
+    function syncHeaderUI() {
+      var inRoom = state.view === 'lobby' || state.view === 'arena' || state.view === 'summary';
+      var activeLg = state.room && inRoom ? state.room.league : state.league;
+
+      var badge = document.getElementById('brand-badge');
+      if (badge) {
+        badge.className = 'w-8 h-8 rounded-xl font-display font-black text-sm flex items-center justify-center shadow-lg '
+          + (activeLg === 'WPL' ? 'bg-pink-600 text-white' : activeLg === 'PKL' ? 'bg-amber-500 text-slate-950' : 'bg-blue-600 text-white');
+      }
+
+      document.querySelectorAll('.league-pill').forEach(function(btn) {
+        var id = btn.getAttribute('data-league');
+        var act = id === activeLg;
+        var cls = id === 'WPL' ? 'bg-pink-600 text-white' : id === 'PKL' ? 'bg-amber-500 text-slate-950' : 'bg-blue-600 text-white';
+        btn.className = 'league-pill px-2 sm:px-2.5 py-1 rounded-lg text-xs font-bold transition ' + (act ? cls : 'text-slate-400 hover:text-white');
+      });
+
+      document.querySelectorAll('.nav-link').forEach(function(btn) {
+        var nav = btn.getAttribute('data-nav');
+        var act = nav === state.view;
+        btn.className = 'nav-link px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 '
+          + (act ? 'bg-white/10 text-white' : 'text-slate-400 hover:text-white hover:bg-white/[0.04]');
+      });
+
+      syncBackdrop();
+      updateCloudPill();
+    }
+
+    /* =========================================================================
+       10. NAVIGATION & LEAGUE SWITCHING
+       ========================================================================= */
+    function switchLeague(id) {
+      if (!LEAGUES[id]) return;
+      state.league = id;
+      state.photoIdx = 0;
+      var modes = LEAGUES[id].modes;
+      if (!modes.some(function(m) { return m.id === state.createDraft.mode; })) {
+        state.createDraft.mode = modes[0].id;
+      }
+      state.createDraft.teamId = LEAGUES[id].teams[0].id;
+      if (state.view === 'lobby' || state.view === 'arena' || state.view === 'summary') {
+        showToast('Browsing ' + id + '. Your active room stays saved.', 'blue');
+      }
+      render();
+    }
+
+    function navigate(view) {
+      state.view = view;
+      var mn = document.getElementById('mobile-nav');
+      if (mn) mn.classList.add('hidden');
+      if (view === 'rooms') fetchLiveRooms();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      render();
+    }
+
+    function toggleMobileMenu() {
+      var mn = document.getElementById('mobile-nav');
+      if (mn) mn.classList.toggle('hidden');
+    }
+
+    /* =========================================================================
+       11. FILTERED ACTIVITY & CHAT FEED (Last 3 Bids, Last 15 Chats, ALL Host)
+       ========================================================================= */
+    function addMsg(room, type, text, team) {
+      if (!room) return;
+      var timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      room.messages.push({
+        id: Date.now() + Math.random(),
+        type: type, // 'bid' | 'chat' | 'host' | 'system'
+        text: text,
+        time: timeStr,
+        teamShort: team ? team.short : null,
+        teamColor: team ? team.color : null,
+        teamText: team ? team.text : null
+      });
+      if (room.messages.length > 160) room.messages = room.messages.slice(-160);
+    }
+
+    function getVisibleMessages(room) {
+      var msgs = room.messages || [];
+      var bidIdxs = [];
+      var chatIdxs = [];
+      msgs.forEach(function(m, idx) {
+        if (m.type === 'bid') bidIdxs.push(idx);
+        else if (m.type === 'chat') chatIdxs.push(idx);
+      });
+      var keepBids = {};
+      bidIdxs.slice(-3).forEach(function(i) { keepBids[i] = true; });
+      var keepChats = {};
+      chatIdxs.slice(-15).forEach(function(i) { keepChats[i] = true; });
+
+      return msgs.filter(function(m, idx) {
+        if (m.type === 'host' || m.type === 'system') return true;
+        if (m.type === 'bid') return !!keepBids[idx];
+        if (m.type === 'chat') return !!keepChats[idx];
+        return true;
+      });
+    }
+
+    /* =========================================================================
+       12. ROOM CREATION, LIVE SUPABASE JOIN & MULTIPLAYER AUCTION ENGINE
+       ========================================================================= */
+    function genRoomCode() {
+      var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      var out = '';
+      for (var i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
+      return out;
+    }
+
+    function getShareLink(code) {
+      try {
+        var base = window.location.origin && window.location.origin !== 'null'
+          ? window.location.origin + window.location.pathname
+          : 'https://bidarena.github.io/';
+        return base + '?room=' + encodeURIComponent(code);
+      } catch (e) {
+        return '?room=' + code;
+      }
+    }
+
+    function createRoom() {
+      var d = state.createDraft;
+      if (!d.name.trim()) { showToast('Please enter your display name.', 'red'); return; }
+      var code = genRoomCode();
+      var teams = buildTeamsForRoom(state.league, d.mode);
+      var queue = buildAuctionQueue(state.league, d.mode);
+      var myTeamId = d.role === 'owner' ? d.teamId : null;
+      if (myTeamId) {
+        var mt = teams.find(function(t) { return t.id === myTeamId; });
+        if (mt) {
+          mt.owner = d.name.trim();
+          mt.ownerId = CLIENT_ID;
+          mt.isAI = false;
+        }
+      }
+      var room = {
+        code: code,
+        league: state.league,
+        mode: d.mode,
+        privacy: d.privacy,
+        hostName: d.name.trim(),
+        hostId: CLIENT_ID,
+        myName: d.name.trim(),
+        myRole: d.role,
+        myTeamId: myTeamId,
+        timerSec: Number(d.timerSec) || 10,
+        aiFill: !!d.aiFill,
+        status: 'lobby',
+        paused: false,
+        currentIndex: 0,
+        currentBid: 0,
+        highestTeamId: null,
+        timerEndAt: 0,
+        countdown: Number(d.timerSec) || 10,
+        teams: teams,
+        queue: queue,
+        messages: [],
+        isLocalDemo: false
+      };
+      addMsg(room, 'host', '★ Host ' + room.hostName + ' created room ' + code + ' (' + room.league + ' · ' + modeLabel(room.mode) + ')');
+      if (myTeamId) {
+        var chosen = teams.find(function(t) { return t.id === myTeamId; });
+        addMsg(room, 'system', room.myName + ' selected ' + chosen.name, chosen);
+      }
+
+      state.room = room;
+      state.view = 'lobby';
+      state.lobbyTab = 'chat';
+      StorageManager.saveActive(room);
+      persistRoomCloud(room);
+      subscribeToRoom(room);
+      showToast('Live room ' + code + ' created! Share the code with friends.', 'green');
+      render();
+    }
+
+    function joinRoomByCode(rawCode, asName) {
+      var code = (rawCode || state.joinCodeInput || '').trim().toUpperCase();
+      var name = (asName || state.joinNameInput || 'Guest_' + Math.floor(100 + Math.random() * 900)).trim();
+      if (!code) { showToast('Enter a room code first.', 'red'); return; }
+
+      // 1. Check Live Supabase Postgres first
+      if (sb) {
+        showToast('Connecting to room ' + code + '...', 'blue');
+        sb.from('rooms').select('*').eq('code', code).maybeSingle().then(function(res) {
+          if (res && res.data && res.data.state_json && res.data.state_json.teams) {
+            hydrateAndJoinCloudRoom(res.data, name);
+            return;
+          }
+          joinLocalOrDemoRoom(code, name);
+        }).catch(function() {
+          joinLocalOrDemoRoom(code, name);
+        });
+        return;
+      }
+      joinLocalOrDemoRoom(code, name);
+    }
+
+    function hydrateAndJoinCloudRoom(dbRow, userName) {
+      var snap = dbRow.state_json;
+      var teams = snap.teams || buildTeamsForRoom(dbRow.league, dbRow.mode);
+      var existingMine = teams.find(function(t) { return t.ownerId === CLIENT_ID; });
+      var freeTeams = teams.filter(function(t) { return !t.owner; });
+      var isFull = !existingMine && freeTeams.length === 0;
+
+      var myTeamId = existingMine ? existingMine.id : null;
+      var myRole = existingMine ? 'owner' : 'spectator';
+
+      var room = {
+        code: dbRow.code,
+        league: snap.league || dbRow.league,
+        mode: snap.mode || dbRow.mode,
+        privacy: snap.privacy || (dbRow.is_public ? 'public' : 'private'),
+        hostName: snap.hostName || dbRow.host_name,
+        hostId: snap.hostId || dbRow.host_id,
+        myName: userName,
+        myRole: myRole,
+        myTeamId: myTeamId,
+        timerSec: snap.timerSec || dbRow.timer_sec || 10,
+        aiFill: !!snap.aiFill,
+        status: snap.status || (dbRow.status === 'ended' ? 'finished' : dbRow.status === 'paused' ? 'live' : dbRow.status),
+        paused: !!snap.paused || dbRow.status === 'paused',
+        currentIndex: snap.currentIndex || 0,
+        currentBid: snap.currentBid || 0,
+        highestTeamId: snap.highestTeamId || null,
+        timerEndAt: snap.timerEndAt || 0,
+        countdown: snap.countdown || dbRow.timer_sec || 10,
+        teams: teams,
+        queue: snap.queue || buildAuctionQueue(dbRow.league, dbRow.mode),
+        messages: snap.messages || [],
+        isLocalDemo: false
+      };
+
+      state.room = room;
+      state.league = room.league;
+      state.view = room.status === 'finished' ? 'summary' : room.status === 'live' ? 'arena' : 'lobby';
+      StorageManager.saveActive(room);
+      subscribeToRoom(room);
+      if (state.view === 'arena') startAuctionLoops();
+      showToast(isFull ? 'All franchises taken — joined ' + room.code + ' as Spectator.' : 'Connected to live room ' + room.code + '!', isFull ? 'amber' : 'green');
+      render();
+    }
+
+    function joinLocalOrDemoRoom(code, name) {
+      // Check saved active room
+      var saved = StorageManager.loadActive();
+      if (saved && saved.code === code) {
+        state.room = saved;
+        state.league = saved.league;
+        state.view = saved.status === 'finished' ? 'summary' : saved.status === 'lobby' ? 'lobby' : 'arena';
+        if (state.view === 'arena') { state.room.paused = true; }
+        subscribeToRoom(saved);
+        showToast('Resumed saved room ' + code + '!', 'green');
+        render();
+        return;
+      }
+
+      // Check demo rooms
+      var demo = DEMO_ROOMS.find(function(r) { return r.code === code; });
+      if (!demo) {
+        showToast('Room "' + code + '" not found. Check the code or try OPEN27, WPLM27, PKLM27, FULL99.', 'red');
+        return;
+      }
+
+      var teams = buildTeamsForRoom(demo.league, demo.mode);
+      var queue = buildAuctionQueue(demo.league, demo.mode);
+      var takeCount = demo.full ? teams.length : Math.min(demo.players, teams.length - 1);
+      for (var i = 0; i < takeCount; i++) {
+        teams[i].owner = i === 0 ? demo.host : 'AI_' + teams[i].short;
+        teams[i].ownerId = 'ai_' + i;
+        teams[i].isAI = true;
+      }
+      var myTeamId = demo.full ? null : teams[takeCount].id;
+      if (myTeamId) {
+        teams[takeCount].owner = name;
+        teams[takeCount].ownerId = CLIENT_ID;
+      }
+
+      var room = {
+        code: demo.code,
+        league: demo.league,
+        mode: demo.mode,
+        privacy: 'public',
+        hostName: name,
+        hostId: CLIENT_ID, // Local demo gives you Host controls to test immediately
+        myName: name,
+        myRole: demo.full ? 'spectator' : 'owner',
+        myTeamId: myTeamId,
+        timerSec: 10,
+        aiFill: true,
+        status: demo.full ? 'live' : 'lobby',
+        paused: demo.full,
+        currentIndex: 0,
+        currentBid: queue[0] ? queue[0].base : 0,
+        highestTeamId: null,
+        timerEndAt: 0,
+        countdown: 10,
+        teams: teams,
+        queue: queue,
+        messages: [],
+        isLocalDemo: true
+      };
+      addMsg(room, 'system', name + ' joined practice room ' + demo.code + (demo.full ? ' as Spectator (Room Full)' : ''));
+      state.room = room;
+      state.league = demo.league;
+      state.view = demo.full ? 'arena' : 'lobby';
+      StorageManager.saveActive(room);
+      showToast(demo.full ? 'Practice room is full — joined as Spectator.' : 'Joined practice room ' + demo.code + '!', 'blue');
+      render();
+    }
+
+    function hostProcessTeamClaim(teamId, userName, requesterId) {
+      var r = state.room;
+      if (!r || r.status !== 'lobby') return;
+      var target = r.teams.find(function(t) { return t.id === teamId; });
+      if (!target) return;
+      if (target.owner && target.ownerId !== requesterId) return;
+
+      r.teams.forEach(function(t) {
+        if (t.ownerId === requesterId) {
+          t.owner = null;
+          t.ownerId = null;
+          t.isAI = false;
+        }
+      });
+      target.owner = userName;
+      target.ownerId = requesterId;
+      target.isAI = false;
+      if (requesterId === CLIENT_ID) {
+        r.myTeamId = target.id;
+        r.myRole = 'owner';
+      }
+      addMsg(r, 'system', userName + ' selected ' + target.name, target);
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      trackRoomPresence(r);
+      render();
+    }
+
+    function selectTeamInLobby(teamId) {
+      var r = state.room;
+      if (!r || r.status !== 'lobby') return;
+      var target = r.teams.find(function(t) { return t.id === teamId; });
+      if (!target) return;
+      if (target.owner && target.ownerId !== CLIENT_ID) {
+        showToast(target.name + ' is already taken by ' + target.owner + '.', 'red');
+        return;
+      }
+      if (isRoomHost(r)) {
+        hostProcessTeamClaim(teamId, r.myName, CLIENT_ID);
+      } else if (activeChannel) {
+        activeChannel.send({
+          type: 'broadcast',
+          event: 'claim_team',
+          payload: { teamId: teamId, userName: r.myName, clientId: CLIENT_ID }
+        });
+        showToast('Requesting ' + target.name + '...', 'blue');
+      }
+    }
+
+    function fillEmptyWithAI() {
+      var r = state.room;
+      if (!r || !isRoomHost(r)) { showToast('Only the Host can fill teams with AI.', 'amber'); return; }
+      var count = 0;
+      r.teams.forEach(function(t) {
+        if (!t.owner) {
+          t.owner = 'AI ' + t.short;
+          t.ownerId = 'ai_' + t.id;
+          t.isAI = true;
+          count++;
+        }
+      });
+      addMsg(r, 'host', '★ Host filled ' + count + ' empty team slots with AI bidders');
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      showToast('Filled ' + count + ' teams with AI.', 'green');
+      render();
+    }
+
+    function toggleAiFill() {
+      var r = state.room;
+      if (!r || !isRoomHost(r)) return;
+      r.aiFill = !r.aiFill;
+      addMsg(r, 'host', '★ Host turned AI Auto-Bid ' + (r.aiFill ? 'ON' : 'OFF'));
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      if (r.aiFill && r.status === 'live' && !r.paused) scheduleAI();
+      render();
+    }
+
+    function updateRoomTimer(sec) {
+      var r = state.room;
+      if (!r || !isRoomHost(r)) { showToast('Only the Host can change the Bid Timer.', 'amber'); return; }
+      r.timerSec = Number(sec);
+      if (r.status === 'live' && !r.paused) {
+        r.timerEndAt = Date.now() + r.timerSec * 1000;
+        r.countdown = r.timerSec;
+      } else if (r.countdown > r.timerSec) {
+        r.countdown = r.timerSec;
+      }
+      addMsg(r, 'host', '★ Host changed Bid Timer to ' + r.timerSec + 's');
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      render();
+    }
+
+    function startAuction() {
+      var r = state.room;
+      if (!r || !r.queue.length || !isRoomHost(r)) {
+        showToast('Only the Host can start the auction.', 'amber');
+        return;
+      }
+      if (r.aiFill && r.teams.filter(function(t) { return t.owner; }).length < 2) {
+        r.teams.forEach(function(t) {
+          if (!t.owner) { t.owner = 'AI ' + t.short; t.ownerId = 'ai_' + t.id; t.isAI = true; }
+        });
+      }
+      r.status = 'live';
+      r.paused = false;
+      r.currentIndex = 0;
+      r.currentBid = r.queue[0].base;
+      r.highestTeamId = null;
+      r.countdown = r.timerSec;
+      r.timerEndAt = Date.now() + r.timerSec * 1000;
+      addMsg(r, 'host', '★ Host ' + r.hostName + ' started the auction!');
+      state.view = 'arena';
+      state.arenaTab = 'activity';
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      startAuctionLoops();
+      render();
+    }
+
+    function togglePause() {
+      var r = state.room;
+      if (!r || r.status !== 'live' || !isRoomHost(r)) return;
+      r.paused = !r.paused;
+      if (r.paused) {
+        r.countdown = r.timerEndAt ? Math.max(1, Math.ceil((r.timerEndAt - Date.now()) / 1000)) : r.countdown;
+        r.timerEndAt = 0;
+      } else {
+        r.timerEndAt = Date.now() + Math.max(1, r.countdown) * 1000;
+      }
+      addMsg(r, 'host', r.paused ? '★ Host paused the auction' : '★ Host resumed the auction');
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      if (!r.paused) scheduleAI();
+      render();
+    }
+
+    function endAuction() {
+      var r = state.room;
+      if (!r || !isRoomHost(r)) return;
+      stopAuctionLoops();
+      r.status = 'finished';
+      r.paused = true;
+      r.timerEndAt = 0;
+      addMsg(r, 'host', '★ Host ended the auction');
+      state.view = 'summary';
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      render();
+    }
+
+    function stopAuctionLoops() {
+      if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+      if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
+    }
+
+    /* Smooth 200ms local timer driven by synchronized timerEndAt (zero per-second network messages!) */
+    function startAuctionLoops() {
+      stopAuctionLoops();
+      tickTimer = setInterval(function() {
+        var r = state.room;
+        if (!r || r.status !== 'live' || r.paused || state.view !== 'arena') return;
+        if (!r.timerEndAt) r.timerEndAt = Date.now() + r.timerSec * 1000;
+        var msLeft = r.timerEndAt - Date.now();
+        r.countdown = Math.max(0, Math.ceil(msLeft / 1000));
+        updateArenaHeaderAndTimerDOM(msLeft);
+        if (msLeft <= 0 && isRoomHost(r)) {
+          finalizeCurrentPlayer();
+        }
+      }, 200);
+      if (state.room && isRoomHost(state.room)) scheduleAI();
+    }
+
+    function scheduleAI() {
+      if (aiTimer) clearTimeout(aiTimer);
+      var r = state.room;
+      if (!r || !isRoomHost(r) || !r.aiFill || r.status !== 'live' || r.paused) return;
+      var delay = 1300 + Math.floor(Math.random() * 1500);
+      aiTimer = setTimeout(function() {
+        var rm = state.room;
+        if (!rm || !isRoomHost(rm) || !rm.aiFill || rm.status !== 'live' || rm.paused || state.view !== 'arena') return;
+        var p = rm.queue[rm.currentIndex];
+        if (!p) return;
+        var nextBid = rm.highestTeamId ? rm.currentBid + getBidIncrement(rm.league, rm.currentBid) : p.base;
+        var aiCandidates = rm.teams.filter(function(t) {
+          if (!t.isAI || t.id === rm.highestTeamId) return false;
+          if (t.purse < nextBid) return false;
+          var capMult = p.tag === 'Cat A' || p.tag === 'Legend' || p.base >= 150 ? 4.5 : p.base >= 40 ? 3.2 : 2.6;
+          var hardCap = Math.min(t.purse * 0.48, p.base * capMult + 50);
+          return nextBid <= hardCap && Math.random() < 0.52;
+        });
+        if (aiCandidates.length) {
+          var bidder = aiCandidates[Math.floor(Math.random() * aiCandidates.length)];
+          placeBid(bidder.id, true, true);
+        }
+        scheduleAI();
+      }, delay);
+    }
+
+    function placeBid(teamId, isAI, hostAuthoritative) {
+      var r = state.room;
+      if (!r || r.status !== 'live' || r.paused) return;
+      var p = r.queue[r.currentIndex];
+      if (!p) return;
+      var team = r.teams.find(function(t) { return t.id === teamId; });
+      if (!team || r.highestTeamId === team.id) return;
+
+      var nextBid = r.highestTeamId ? r.currentBid + getBidIncrement(r.league, r.currentBid) : p.base;
+      if (team.purse < nextBid) {
+        if (!isAI && !hostAuthoritative) showToast('Insufficient purse! Need ' + formatPrice(nextBid), 'red');
+        return;
+      }
+
+      // Non-host guests forward bid request to Host referee via Realtime Broadcast
+      if (!isRoomHost(r) && !hostAuthoritative) {
+        if (activeChannel) {
+          activeChannel.send({
+            type: 'broadcast',
+            event: 'bid_req',
+            payload: { teamId: team.id, userName: r.myName, clientId: CLIENT_ID }
+          });
+        }
+        return;
+      }
+
+      r.currentBid = nextBid;
+      r.highestTeamId = team.id;
+      r.countdown = r.timerSec;
+      r.timerEndAt = Date.now() + r.timerSec * 1000;
+      addMsg(r, 'bid', '🔨 ' + team.short + ' bid ' + formatPrice(nextBid) + ' for ' + p.name, team);
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      render();
+      if (!isAI) scheduleAI();
+    }
+
+    function finalizeCurrentPlayer() {
+      var r = state.room;
+      if (!r || !isRoomHost(r)) return;
+      var p = r.queue[r.currentIndex];
+      if (!p) { endAuction(); return; }
+
+      if (r.highestTeamId) {
+        var winner = r.teams.find(function(t) { return t.id === r.highestTeamId; });
+        if (winner) {
+          winner.purse -= r.currentBid;
+          winner.squad.push({
+            name: p.name, role: p.role, country: p.country,
+            price: r.currentBid, tag: p.tag, isRetained: false
+          });
+          p.status = 'sold';
+          p.soldTo = winner.short;
+          p.soldPrice = r.currentBid;
+          addMsg(r, 'system', 'SOLD! ' + p.name + ' → ' + winner.short + ' for ' + formatPrice(r.currentBid), winner);
+        }
+      } else {
+        p.status = 'unsold';
+        addMsg(r, 'system', 'UNSOLD: ' + p.name + ' (' + formatPrice(p.base) + ')');
+      }
+
+      r.currentIndex += 1;
+      if (r.currentIndex >= r.queue.length) {
+        endAuction();
+        return;
+      }
+      r.currentBid = r.queue[r.currentIndex].base;
+      r.highestTeamId = null;
+      r.countdown = r.timerSec;
+      r.timerEndAt = Date.now() + r.timerSec * 1000;
+      StorageManager.saveActive(r);
+      broadcastStateSync(r);
+      persistRoomCloud(r);
+      render();
+      scheduleAI();
+    }
+
+    function sendChatMessage(inputId) {
+      var inp = document.getElementById(inputId);
+      if (!inp || !state.room) return;
+      var txt = inp.value.trim();
+      if (!txt) return;
+      var team = state.room.teams.find(function(t) { return t.id === state.room.myTeamId; });
+      addMsg(state.room, 'chat', state.room.myName + ': ' + txt, team);
+      inp.value = '';
+      StorageManager.saveActive(state.room);
+      if (activeChannel) {
+        activeChannel.send({
+          type: 'broadcast',
+          event: 'chat_msg',
+          payload: { text: txt, userName: state.room.myName, teamId: state.room.myTeamId }
+        });
+      }
+      if (isRoomHost(state.room)) persistRoomCloud(state.room);
+      render();
+    }
+
+    function updateArenaHeaderAndTimerDOM(msLeft) {
+      var r = state.room;
+      if (!r) return;
+      var totalMs = Math.max(1000, r.timerSec * 1000);
+      var pct = r.paused ? (r.countdown / r.timerSec) * 100 : Math.max(0, Math.min(100, (msLeft / totalMs) * 100));
+      var bar = document.getElementById('arena-timer-bar');
+      var box = document.getElementById('arena-countdown-box');
+      if (bar) bar.style.width = pct.toFixed(1) + '%';
+      if (box) {
+        box.textContent = r.paused ? 'PAUSED' : r.countdown + 's';
+        box.className = 'w-14 h-14 sm:w-16 sm:h-16 rounded-xl border flex flex-col items-center justify-center font-mono font-extrabold text-sm sm:text-lg shrink-0 '
+          + (r.paused ? 'bg-amber-500/15 border-amber-500/50 text-amber-300' : r.countdown <= 3 ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-white/5 border-white/15 text-white');
+      }
+    }
+
+    /* =========================================================================
+       13. MODALS & BID ARENA PDF EXPORTS
+       ========================================================================= */
+    function openSetsModal() {
+      var m = document.getElementById('sets-modal');
+      if (!m) return;
+      m.classList.remove('hidden');
+      m.classList.add('flex');
+      renderSetsModalBody();
+    }
+
+    function setSetsSearch(val) {
+      state.setsSearch = val || '';
+      renderSetsModalBody();
+    }
+
+    function renderSetsModalBody() {
+      var body = document.getElementById('sets-modal-body');
+      if (!body) return;
+      var list = state.room ? state.room.queue : buildAuctionQueue(state.league, state.createDraft.mode);
+      var q = state.setsSearch.trim().toLowerCase();
+      var filtered = list.filter(function(p) {
+        return !q || p.name.toLowerCase().includes(q) || p.set.toLowerCase().includes(q) || p.setName.toLowerCase().includes(q);
+      });
+      var groups = {};
+      filtered.forEach(function(p) {
+        var key = p.set + ' — ' + p.setName;
+        if (!groups[key]) groups[key] = [];
+        groups[key].push(p);
+      });
+      var keys = Object.keys(groups);
+      if (!keys.length) {
+        body.innerHTML = '<div class="text-center py-8 text-slate-400 text-sm">No players match your search.</div>';
+        return;
+      }
+      body.innerHTML = keys.map(function(k) {
+        var items = groups[k];
+        return '<div>'
+          + '<div class="flex items-center justify-between mb-2">'
+          + '<span class="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs font-bold">' + escapeHtml(k) + '</span>'
+          + '<span class="text-[11px] text-slate-400">' + items.length + ' players</span>'
+          + '</div>'
+          + '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">'
+          + items.map(function(p) {
+              var statusPill = p.status === 'sold' ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">SOLD ' + escapeHtml(p.soldTo) + ' ' + formatPrice(p.soldPrice) + '</span>'
+                             : p.status === 'unsold' ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">UNSOLD</span>'
+                             : '<span class="text-emerald-400 font-mono font-bold text-xs">' + formatPrice(p.base) + '</span>';
+              return '<div class="p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-between gap-2">'
+                + '<div class="min-w-0">'
+                + '<div class="text-sm font-bold text-white truncate">' + escapeHtml(p.name) + '</div>'
+                + '<div class="flex flex-wrap gap-1 mt-1">'
+                + '<span class="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 font-semibold">' + escapeHtml(p.role) + '</span>'
+                + '<span class="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-slate-300 font-semibold">' + escapeHtml(countryBadgeText(p.country)) + '</span>'
+                + (p.tag ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-semibold">' + escapeHtml(p.tag) + '</span>' : '')
+                + '</div></div>'
+                + '<div class="shrink-0">' + statusPill + '</div></div>';
+            }).join('')
+          + '</div></div>';
+      }).join('');
+    }
+
+    function openSquadModal(teamId) {
+      if (!state.room) return;
+      var t = state.room.teams.find(function(x) { return x.id === teamId; });
+      if (!t) return;
+      var titleEl = document.getElementById('squad-modal-title');
+      var bodyEl = document.getElementById('squad-modal-body');
+      titleEl.innerHTML = renderTeamLogo(t, 40) + '<div class="min-w-0"><div class="font-bold text-white text-sm sm:text-base truncate">' + escapeHtml(t.name) + '</div><div class="text-xs text-emerald-400 font-mono">Purse Left: ' + formatPrice(t.purse) + ' · ' + t.squad.length + ' players</div></div>';
+      if (!t.squad.length) {
+        bodyEl.innerHTML = '<div class="text-center py-8 text-slate-400 text-sm">No players in squad yet.</div>';
+      } else {
+        bodyEl.innerHTML = t.squad.map(function(p) {
+          return '<div class="p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-between gap-2">'
+            + '<div class="min-w-0"><div class="text-sm font-bold text-white truncate">' + escapeHtml(p.name) + '</div>'
+            + '<div class="text-[11px] text-slate-400">' + escapeHtml(p.role) + ' · ' + escapeHtml(countryBadgeText(p.country)) + (p.isRetained ? ' · ' + escapeHtml(p.tag) : '') + '</div></div>'
+            + '<div class="text-xs font-mono font-bold text-emerald-400 shrink-0">' + (p.price ? formatPrice(p.price) : escapeHtml(p.tag || '—')) + '</div></div>';
+        }).join('');
+      }
+      var m = document.getElementById('squad-modal');
+      m.classList.remove('hidden'); m.classList.add('flex');
+      verifyLogosAfterRender();
+    }
+
+    function closeModal(id) {
+      var m = document.getElementById(id);
+      if (m) { m.classList.add('hidden'); m.classList.remove('flex'); }
+    }
+
+    function exportPDF(filter) {
+      var list = state.room ? state.room.queue : buildAuctionQueue(state.league, state.createDraft.mode);
+      var rows = list.filter(function(p) {
+        if (filter === 'upcoming') return p.status === 'upcoming';
+        if (filter === 'sold') return p.status === 'sold';
+        if (filter === 'unsold') return p.status === 'unsold';
+        return true;
+      });
+      var lg = state.room ? state.room.league : state.league;
+      var win = window.open('', '_blank');
+      if (!win) { showToast('Pop-up blocked. Please allow pop-ups to export PDF.', 'red'); return; }
+      var html = '<html><head><title>Bid Arena — ' + lg + ' ' + filter.toUpperCase() + '</title>'
+        + '<style>body{font-family:Arial,sans-serif;padding:24px;color:#111}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;font-size:12px;text-align:left}th{background:#f1f5f9}</style>'
+        + '</head><body>'
+        + '<h2>Bid Arena — ' + lg + ' (' + filter.toUpperCase() + ' REPORT)</h2>'
+        + '<p>Total Players: ' + rows.length + '</p>'
+        + '<table><thead><tr><th>#</th><th>Set</th><th>Player</th><th>Role</th><th>Country</th><th>Base</th><th>Status</th></tr></thead><tbody>'
+        + rows.map(function(p, i) {
+            var st = p.status === 'sold' ? 'SOLD (' + p.soldTo + ' ' + formatPrice(p.soldPrice) + ')' : p.status.toUpperCase();
+            return '<tr><td>' + (i + 1) + '</td><td>' + escapeHtml(p.set) + '</td><td>' + escapeHtml(p.name) + '</td><td>' + escapeHtml(p.role) + '</td><td>' + escapeHtml(countryBadgeText(p.country)) + '</td><td>' + formatPrice(p.base) + '</td><td>' + escapeHtml(st) + '</td></tr>';
+          }).join('')
+        + '</tbody></table><script>window.onload=function(){window.print();}<\/script></body></html>';
+      win.document.write(html);
+      win.document.close();
+    }
+
+    function copyText(txt, msg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(function() {
+          showToast(msg || 'Copied!', 'green');
+        }).catch(function() { fallbackCopy(txt, msg); });
+        return;
+      }
+      fallbackCopy(txt, msg);
+    }
+    function fallbackCopy(txt, msg) {
+      var ta = document.createElement('textarea');
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); showToast(msg || 'Copied!', 'green'); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+
+    /* =========================================================================
+       14. VIEW RENDERERS (MOBILE-POLISHED)
+       ========================================================================= */
+    function renderHome() {
+      var lg = LEAGUES[state.league];
+      var recent = StorageManager.getRecent();
+      return '<section class="flex-1 flex flex-col items-center justify-center px-3.5 sm:px-4 pt-8 sm:pt-12 pb-12 sm:pb-16">'
+        + '<div class="max-w-3xl w-full text-center mb-6 sm:mb-7">'
+        + '<h1 class="font-display text-3xl sm:text-5xl md:text-6xl font-bold text-white tracking-tight leading-[1.08] mb-3">'
+        + 'Build your <span class="' + lg.accentText + '">' + lg.short + '</span> dynasty<br />one bid at a time.'
+        + '</h1>'
+        + '<p class="text-slate-300 text-sm sm:text-base max-w-xl mx-auto">Host a live multiplayer room or join friends with real franchise purses, official crests, authentic sets, and instant PDF exports.</p>'
+        + '</div>'
+        + '<div class="glass-card rounded-2xl w-full ' + (state.homeTab === 'create' && state.createStep === 2 ? 'max-w-4xl' : 'max-w-2xl') + ' overflow-hidden">'
+        + '<div class="grid grid-cols-2 border-b border-white/10 bg-black/25">'
+        + '<button onclick="window.BA.setHomeTab(\'create\')" class="py-3.5 text-xs sm:text-sm font-bold border-b-2 transition ' + (state.homeTab === 'create' ? lg.borderAccent + ' text-white bg-white/[0.04]' : 'border-transparent text-slate-400 hover:text-white') + '">Create Room (Host)</button>'
+        + '<button onclick="window.BA.setHomeTab(\'join\')" class="py-3.5 text-xs sm:text-sm font-bold border-b-2 transition ' + (state.homeTab === 'join' ? 'border-emerald-500 text-white bg-white/[0.04]' : 'border-transparent text-slate-400 hover:text-white') + '">Join Existing Room</button>'
+        + '</div>'
+        + '<div class="p-4 sm:p-7">'
+        + (state.homeTab === 'create' ? renderCreateForm(lg) : renderJoinForm(recent))
+        + '</div></div></section>';
+    }
+
+    function renderCreateForm(lg) {
+      var d = state.createDraft;
+      if (state.createStep === 1) {
+        return '<div class="space-y-4">'
+          + '<div class="flex items-center justify-between text-xs gap-2"><div class="flex items-center gap-1.5 sm:gap-2 flex-wrap"><span class="px-2.5 py-1 rounded-lg ' + lg.accentClass + ' font-bold">1. Room Setup</span><span class="text-slate-600">→</span><span class="px-2.5 py-1 rounded-lg bg-white/5 text-slate-400 font-semibold">2. Host Role &amp; Team</span></div><span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold text-[10px] shrink-0">★ HOST</span></div>'
+          + '<div><label class="block text-xs font-bold text-slate-300 mb-1.5">Your Display Name *</label>'
+          + '<input id="host-name-inp" type="text" value="' + escapeHtml(d.name) + '" oninput="window.BA.updateDraft(\'name\', this.value)" placeholder="e.g. ViratFan18" class="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/10 text-white text-base sm:text-sm placeholder-slate-500 focus:outline-none focus:border-blue-500" /></div>'
+          + '<div><label class="block text-xs font-bold text-slate-300 mb-1.5">Auction Mode (' + lg.short + ') *</label>'
+          + '<div class="grid grid-cols-1 sm:grid-cols-' + lg.modes.length + ' gap-2">'
+          + lg.modes.map(function(m) {
+              var act = d.mode === m.id;
+              return '<button onclick="window.BA.updateDraft(\'mode\',\'' + m.id + '\',true)" class="p-3 rounded-xl border text-left transition ' + (act ? 'bg-white/10 ' + lg.borderAccent + ' text-white' : 'bg-white/[0.03] border-white/10 text-slate-300 hover:bg-white/[0.06]') + '">'
+                + '<div class="font-bold text-sm">' + m.label + '</div><div class="text-[11px] text-slate-400 mt-0.5">' + m.sub + '</div></button>';
+            }).join('')
+          + '</div></div>'
+          + '<div><label class="block text-xs font-bold text-slate-300 mb-1.5">Room Privacy</label>'
+          + '<div class="grid grid-cols-2 gap-2">'
+          + ['public','private'].map(function(pv) {
+              var act = d.privacy === pv;
+              return '<button onclick="window.BA.updateDraft(\'privacy\',\'' + pv + '\',true)" class="p-2.5 rounded-xl border text-left transition ' + (act ? 'bg-white/10 ' + lg.borderAccent + ' text-white' : 'bg-white/[0.03] border-white/10 text-slate-400') + '">'
+                + '<div class="font-bold text-xs capitalize">' + pv + '</div><div class="text-[10px] text-slate-400">' + (pv === 'public' ? 'Listed in Live Rooms' : 'Invite code only') + '</div></button>';
+            }).join('')
+          + '</div></div>'
+          + '<button onclick="window.BA.goCreateStep2()" class="w-full min-h-[46px] py-3 rounded-xl font-bold text-sm ' + lg.accentClass + ' shadow-lg hover:brightness-110 transition">Next: Host Role &amp; Team →</button>'
+          + '</div>';
+      }
+
+      return '<div class="space-y-4">'
+        + '<div class="flex items-center justify-between text-xs"><button onclick="window.BA.goCreateStep1()" class="text-slate-400 hover:text-white font-semibold">← Back to Setup</button><span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold text-[10px]">★ HOST</span></div>'
+        + '<div class="grid grid-cols-2 gap-2">'
+        + '<button onclick="window.BA.updateDraft(\'role\',\'owner\',true)" class="p-3 rounded-xl border text-left ' + (d.role === 'owner' ? 'bg-white/10 ' + lg.borderAccent + ' text-white' : 'bg-white/[0.03] border-white/10 text-slate-400') + '"><div class="font-bold text-xs sm:text-sm">Franchise Owner</div><div class="text-[10px] sm:text-[11px] text-slate-400">Bid &amp; build a squad</div></button>'
+        + '<button onclick="window.BA.updateDraft(\'role\',\'spectator\',true)" class="p-3 rounded-xl border text-left ' + (d.role === 'spectator' ? 'bg-white/10 ' + lg.borderAccent + ' text-white' : 'bg-white/[0.03] border-white/10 text-slate-400') + '"><div class="font-bold text-xs sm:text-sm">Host Spectator</div><div class="text-[10px] sm:text-[11px] text-slate-400">Run timer &amp; control room</div></button>'
+        + '</div>'
+        + (d.role === 'owner' ? '<div><label class="block text-xs font-bold text-slate-300 mb-2">Choose Your Franchise</label><div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">'
+          + lg.teams.map(function(t) {
+              var act = d.teamId === t.id;
+              var purse = d.mode === 'mini2027' && t.miniPurse != null ? t.miniPurse : t.megaPurse;
+              return '<button onclick="window.BA.updateDraft(\'teamId\',\'' + t.id + '\',true)" class="p-2.5 rounded-xl border flex flex-col items-center gap-1.5 transition ' + (act ? 'bg-amber-500/15 border-amber-400' : 'bg-white/[0.03] border-white/10 hover:bg-white/[0.07]') + '">'
+                + renderTeamLogo(t, 44)
+                + '<div class="text-[11px] font-bold text-white leading-tight text-center">' + escapeHtml(t.short) + '</div>'
+                + '<div class="text-[10px] font-mono text-emerald-400">' + formatPrice(purse) + '</div></button>';
+            }).join('') + '</div></div>' : '')
+        + '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+        + '<div><label class="block text-xs font-bold text-slate-300 mb-1.5">Bid Timer</label><div class="grid grid-cols-4 gap-2">'
+        + [5,7,10,15].map(function(sec) {
+            var act = Number(d.timerSec) === sec;
+            return '<button onclick="window.BA.updateDraft(\'timerSec\',' + sec + ',true)" class="py-2 rounded-xl border text-xs font-bold ' + (act ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200' : 'bg-white/[0.03] border-white/10 text-slate-400') + '">' + sec + 's</button>';
+          }).join('') + '</div></div>'
+        + '<div><label class="block text-xs font-bold text-slate-300 mb-1.5">Empty Team Slots</label>'
+        + '<button onclick="window.BA.updateDraft(\'aiFill\',' + (!d.aiFill) + ',true)" class="w-full py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-between ' + (d.aiFill ? 'bg-blue-500/15 border-blue-400 text-blue-200' : 'bg-white/[0.03] border-white/10 text-slate-400') + '">'
+        + '<span>AI Auto-Bid Empty Teams</span><span>' + (d.aiFill ? 'ON' : 'OFF') + '</span></button></div>'
+        + '</div>'
+        + '<button onclick="window.BA.createRoom()" class="w-full min-h-[46px] py-3 rounded-xl font-bold text-sm bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg transition">Create Live Room &amp; Enter Lobby →</button>'
+        + '</div>';
+    }
+
+    function renderJoinForm(recent) {
+      return '<div class="space-y-4">'
+        + '<div><label class="block text-xs font-bold text-slate-300 mb-1.5">Your Display Name</label>'
+        + '<input type="text" value="' + escapeHtml(state.joinNameInput) + '" oninput="window.BA.setJoinField(\'name\',this.value)" placeholder="e.g. CricketFan99" class="w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/10 text-white text-base sm:text-sm placeholder-slate-500 focus:outline-none focus:border-emerald-500" /></div>'
+        + '<div><label class="block text-xs font-bold text-slate-300 mb-1.5">Room Code</label>'
+        + '<div class="flex gap-2"><input type="text" value="' + escapeHtml(state.joinCodeInput) + '" oninput="window.BA.setJoinField(\'code\',this.value)" onkeydown="if(event.key===\'Enter\')window.BA.joinRoomByCode()" placeholder="e.g. 6-letter code" class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/10 text-white font-mono uppercase text-base sm:text-sm placeholder-slate-500 focus:outline-none focus:border-emerald-500" />'
+        + '<button onclick="window.BA.joinRoomByCode()" class="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm shrink-0">Join</button></div>'
+        + '<div class="text-[11px] text-slate-400 mt-1.5 leading-relaxed">Practice codes: <button onclick="window.BA.joinRoomByCode(\'OPEN27\')" class="text-blue-300 underline font-mono">OPEN27</button>, <button onclick="window.BA.joinRoomByCode(\'WPLM27\')" class="text-pink-300 underline font-mono">WPLM27</button>, <button onclick="window.BA.joinRoomByCode(\'PKLM27\')" class="text-amber-300 underline font-mono">PKLM27</button>, <button onclick="window.BA.joinRoomByCode(\'FULL99\')" class="text-rose-300 underline font-mono">FULL99</button></div></div>'
+        + (recent && recent.length ? '<div class="pt-3 border-t border-white/10"><div class="flex items-center justify-between mb-2"><span class="text-xs font-bold text-slate-300">Recent Rooms (30-day auto-save)</span><button onclick="window.BA.clearRecent()" class="text-[11px] text-rose-300 hover:underline">Clear All</button></div><div class="space-y-1.5">'
+          + recent.slice(0, 4).map(function(rm) {
+              return '<div class="px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-2 text-xs">'
+                + '<div class="min-w-0 truncate"><span class="font-mono font-bold text-white">' + escapeHtml(rm.code) + '</span> <span class="text-slate-400">· ' + escapeHtml(rm.league) + ' ' + escapeHtml(modeLabel(rm.mode)) + '</span></div>'
+                + '<button onclick="window.BA.joinRoomByCode(\'' + escapeHtml(rm.code) + '\')" class="px-2.5 py-1 rounded-lg bg-blue-500/20 text-blue-300 font-bold hover:bg-blue-500/30 shrink-0">Resume</button></div>';
+            }).join('') + '</div></div>' : '')
+        + '</div>';
+    }
+
+    function renderTeamsDirectory() {
+      var lg = LEAGUES[state.league];
+      return '<section class="max-w-6xl mx-auto px-3.5 sm:px-4 py-8 w-full">'
+        + '<h2 class="font-display text-2xl sm:text-3xl font-bold text-white mb-1">' + lg.name + ' Franchises</h2>'
+        + '<p class="text-sm text-slate-400 mb-6">Official transparent team crests and auction purses.</p>'
+        + '<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">'
+        + lg.teams.map(function(t) {
+            return '<div class="glass-panel rounded-2xl p-3.5 sm:p-4 flex flex-col items-center text-center gap-2 hover:border-white/25 transition">'
+              + renderTeamLogo(t, 56)
+              + '<div class="font-bold text-xs sm:text-sm text-white leading-snug">' + escapeHtml(t.name) + '</div>'
+              + '<div class="text-[11px] sm:text-xs font-mono text-emerald-400">Mega: ' + formatPrice(t.megaPurse) + '</div>'
+              + (t.miniPurse != null ? '<div class="text-[11px] sm:text-xs font-mono text-amber-300">Mini 2027: ' + formatPrice(t.miniPurse) + '</div>' : '')
+              + '</div>';
+          }).join('')
+        + '</div></section>';
+    }
+
+    function renderLiveRooms() {
+      var cloudRooms = state.liveRooms || [];
+      return '<section class="max-w-5xl mx-auto px-3.5 sm:px-4 py-8 w-full space-y-6">'
+        + '<div class="flex flex-wrap items-center justify-between gap-3">'
+        + '<div><h2 class="font-display text-2xl sm:text-3xl font-bold text-white mb-1">Live Public Rooms</h2>'
+        + '<p class="text-sm text-slate-400">Real-time multiplayer rooms hosted across Bid Arena.</p></div>'
+        + '<button onclick="window.BA.fetchLiveRooms()" class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">↻ Refresh</button></div>'
+
+        + (state.liveRoomsError ? '<div class="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs">Cloud notice: ' + escapeHtml(state.liveRoomsError) + '</div>' : '')
+
+        + '<div><div class="text-xs font-bold uppercase tracking-wider text-emerald-400 mb-3 flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>Active Multiplayer Rooms (' + cloudRooms.length + ')</div>'
+        + (state.liveRoomsLoading
+            ? '<div class="glass-panel rounded-2xl p-6 text-center text-xs text-slate-400">Loading live rooms from Supabase...</div>'
+          : cloudRooms.length
+            ? '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">' + cloudRooms.map(function(rm) {
+                var full = rm.taken_teams >= rm.max_teams;
+                return '<div class="glass-panel rounded-2xl p-4 flex items-center justify-between gap-3">'
+                  + '<div class="min-w-0"><div class="flex items-center gap-2 flex-wrap"><span class="font-mono font-bold text-white text-base">' + escapeHtml(rm.code) + '</span><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">' + escapeHtml(rm.league) + ' · ' + escapeHtml(modeLabel(rm.mode)) + '</span><span class="text-[10px] uppercase font-bold text-amber-300">' + escapeHtml(rm.status) + '</span></div>'
+                  + '<div class="text-xs text-slate-400 mt-1 truncate">Host: ' + escapeHtml(rm.host_name) + ' · ' + rm.taken_teams + '/' + rm.max_teams + ' teams</div></div>'
+                  + '<button onclick="window.BA.joinRoomByCode(\'' + escapeHtml(rm.code) + '\')" class="px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ' + (full ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40' : 'bg-emerald-500 text-slate-950') + '">' + (full ? 'Spectate' : 'Join') + '</button></div>';
+              }).join('') + '</div>'
+            : '<div class="glass-panel rounded-2xl p-6 text-center space-y-2"><div class="text-sm font-semibold text-white">No public multiplayer rooms open right now</div><div class="text-xs text-slate-400">Create a public room on the Home page and it will appear here instantly for friends to join!</div></div>')
+        + '</div>'
+
+        + '<div><div class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">Instant Practice Rooms (Solo / Demo)</div>'
+        + '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">'
+        + DEMO_ROOMS.map(function(rm) {
+            return '<div class="glass-panel rounded-2xl p-4 flex items-center justify-between gap-3">'
+              + '<div class="min-w-0"><div class="flex items-center gap-2 flex-wrap"><span class="font-mono font-bold text-white text-base">' + rm.code + '</span><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/10 text-slate-200">' + rm.league + ' · ' + modeLabel(rm.mode) + '</span></div>'
+              + '<div class="text-xs text-slate-400 mt-1">Practice · ' + rm.players + '/' + rm.max + ' teams</div></div>'
+              + '<button onclick="window.BA.joinRoomByCode(\'' + rm.code + '\')" class="px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ' + (rm.full ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40' : 'bg-blue-600 text-white') + '">' + (rm.full ? 'Spectate' : 'Practice') + '</button></div>';
+          }).join('')
+        + '</div></div></section>';
+    }
+
+    function renderInfoPage(type) {
+      if (type === 'rules') {
+        return '<section class="max-w-3xl mx-auto px-4 py-8 w-full space-y-4"><div class="glass-card rounded-2xl p-6 space-y-3">'
+          + '<h2 class="font-display text-2xl font-bold text-white">Bid Arena Rules &amp; Increments</h2>'
+          + '<p class="text-sm text-slate-300">Bidding is purely purse-based across IPL, WPL, and PKL with no minimum/maximum squad or overseas limits.</p>'
+          + '<ul class="text-sm text-slate-300 list-disc pl-5 space-y-1.5">'
+          + '<li><strong>IPL Increments:</strong> +₹5L (&lt;₹1Cr), +₹10L (₹1–2Cr), +₹20L (₹2–5Cr), +₹25L (₹5Cr+).</li>'
+          + '<li><strong>WPL Increments:</strong> +₹5L (&lt;₹50L), +₹10L (₹50L–1Cr), +₹20L (₹1Cr+).</li>'
+          + '<li><strong>PKL Increments:</strong> +₹1L (&lt;₹15L), +₹2L (₹15L–30L), +₹5L (₹30L–1Cr), +₹10L (₹1Cr+).</li>'
+          + '<li><strong>Host Controls:</strong> Single Bid Timer (5s/7s/10s/15s), Pause/Resume, AI Auto-Bid toggle, End Auction, and instant PDF exports.</li>'
+          + '</ul></div></section>';
+      }
+      if (type === 'privacy') {
+        return '<section class="max-w-3xl mx-auto px-4 py-8 w-full"><div class="glass-card rounded-2xl p-6 space-y-3"><h2 class="font-display text-2xl font-bold text-white">Privacy</h2><p class="text-sm text-slate-300">Bid Arena requires no sign-up or email. Display names and active room states are synced via Supabase to enable live multiplayer and saved locally in your browser via <code>localStorage</code> with automatic 30-day cleanup.</p></div></section>';
+      }
+      return '<section class="max-w-3xl mx-auto px-4 py-8 w-full"><div class="glass-card rounded-2xl p-6 space-y-3"><h2 class="font-display text-2xl font-bold text-white">Terms of Use</h2><p class="text-sm text-slate-300">Bid Arena is a free fan-made mock auction simulator for IPL, WPL, and PKL. Team names and logos belong to their respective franchises and leagues.</p></div></section>';
+    }
+
+    function renderLobby() {
+      var r = state.room;
+      if (!r) return renderHome();
+      var amHost = isRoomHost(r);
+      var freeCount = r.teams.filter(function(t) { return !t.owner; }).length;
+      var takenCount = r.teams.length - freeCount;
+      var shareUrl = getShareLink(r.code);
+      var msgs = getVisibleMessages(r);
+
+      return '<section class="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-5 w-full space-y-4">'
+        // 1. Invite Friends Bar
+        + '<div class="glass-panel rounded-2xl p-4 space-y-2.5">'
+        + '<div class="flex flex-wrap items-center justify-between gap-2">'
+        + '<div class="flex items-center gap-2"><span class="text-sm font-bold text-white">Lobby · Invite Friends</span><span id="room-online-count" class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">' + liveOnlineCount + ' online</span></div>'
+        + '<div class="text-xs text-amber-300 font-semibold">' + freeCount + ' teams free · Code: <span class="font-mono font-bold">' + r.code + '</span></div></div>'
+        + '<div class="flex flex-wrap gap-2"><input readonly value="' + escapeHtml(shareUrl) + '" class="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs font-mono text-slate-300" />'
+        + '<button onclick="window.BA.copyText(\'' + escapeHtml(shareUrl) + '\',\'Invite link copied!\')" class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Copy Link</button>'
+        + '<button onclick="window.BA.copyText(\'' + r.code + '\',\'Room code copied!\')" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold">Copy Code</button></div></div>'
+
+        // 2. Select Your Team Grid
+        + '<div class="glass-panel rounded-2xl p-4 space-y-3">'
+        + '<div class="flex flex-wrap items-center justify-between gap-2"><div class="text-sm font-bold text-white">Select Your Team (' + r.league + ' · ' + modeLabel(r.mode) + ')</div><button onclick="window.BA.openSetsModal()" class="text-xs font-bold text-amber-300 hover:underline">☰ View Sets &amp; PDF</button></div>'
+        + '<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">'
+        + r.teams.map(function(t) {
+            var isMine = r.myTeamId === t.id;
+            var takenByOther = t.owner && !isMine;
+            return '<button onclick="window.BA.selectTeamInLobby(\'' + t.id + '\')" class="p-3 rounded-xl border flex flex-col items-center gap-1.5 transition '
+              + (isMine ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400/50' : takenByOther ? 'bg-black/35 border-white/5 opacity-75' : 'bg-white/[0.03] border-white/10 hover:bg-white/[0.07]') + '">'
+              + renderTeamLogo(t, 44)
+              + '<div class="text-xs font-bold text-white text-center leading-tight">' + escapeHtml(t.name) + '</div>'
+              + '<div class="text-[10px] font-mono text-emerald-400">' + formatPrice(t.purse) + '</div>'
+              + (t.owner ? '<div class="text-[10px] ' + (isMine ? 'text-amber-300 font-bold' : 'text-slate-400') + ' truncate max-w-full">' + escapeHtml(t.owner) + '</div>' : '<div class="text-[10px] text-slate-500">Available</div>')
+              + '</button>';
+          }).join('')
+        + '</div>'
+        + (amHost ? '<div class="pt-2 flex flex-wrap gap-2"><button onclick="window.BA.startAuction()" class="flex-1 sm:flex-none min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-bold shadow-lg">▶ Start Live Auction</button><button onclick="window.BA.fillEmptyWithAI()" class="px-4 py-2.5 rounded-xl bg-blue-600/80 hover:bg-blue-600 text-white text-xs font-bold">Fill Empty with AI</button></div>' : '<div class="text-xs text-slate-400 pt-1">Waiting for Host <strong class="text-white">' + escapeHtml(r.hostName) + '</strong> to start the auction...</div>')
+        + '</div>'
+
+        // 3. Stacked Bottom Panel (Players / Chat / Settings)
+        + '<div class="glass-panel rounded-2xl overflow-hidden">'
+        + '<div class="grid grid-cols-3 border-b border-white/10 bg-black/25">'
+        + ['players','chat','settings'].map(function(tb) {
+            var act = state.lobbyTab === tb;
+            var label = tb === 'players' ? 'Players (' + takenCount + '/' + r.teams.length + ')' : tb === 'chat' ? 'Chat' : 'Settings';
+            return '<button onclick="window.BA.setLobbyTab(\'' + tb + '\')" class="py-3 text-xs sm:text-sm font-bold transition ' + (act ? 'bg-amber-500/15 text-amber-300 border-b-2 border-amber-400' : 'text-slate-400 hover:text-white') + '">' + label + '</button>';
+          }).join('')
+        + '</div>'
+        + '<div class="p-4">'
+        + (state.lobbyTab === 'chat'
+            ? '<div class="space-y-1.5 max-h-56 overflow-y-auto mb-3 pr-1">' + renderMsgListHTML(msgs) + '</div>'
+              + '<div class="flex gap-2"><input id="lobby-chat-inp" onkeydown="if(event.key===\'Enter\')window.BA.sendChatMessage(\'lobby-chat-inp\')" type="text" placeholder="Say something..." class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/10 text-base sm:text-sm text-white focus:outline-none focus:border-amber-400" /><button onclick="window.BA.sendChatMessage(\'lobby-chat-inp\')" class="px-4 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs shrink-0">Send</button></div>'
+          : state.lobbyTab === 'players'
+            ? '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">' + r.teams.filter(function(t){return t.owner;}).map(function(t){
+                return '<div class="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-2"><div class="flex items-center gap-2.5 min-w-0">' + renderTeamLogo(t, 32) + '<span class="text-xs font-bold text-white truncate">' + escapeHtml(t.owner) + '</span></div><span class="text-[11px] font-semibold text-amber-300 shrink-0">' + escapeHtml(t.short) + '</span></div>';
+              }).join('') + '</div>'
+          : '<div class="space-y-4">'
+              + '<div><div class="text-xs font-bold text-slate-300 mb-2">Bid Timer ' + (amHost ? '(Host Control)' : '(Host Only)') + '</div><div class="flex flex-wrap gap-2">'
+              + [5,7,10,15].map(function(sec){return '<button ' + (amHost ? '' : 'disabled') + ' onclick="window.BA.updateRoomTimer(' + sec + ')" class="px-3.5 py-1.5 rounded-lg border text-xs font-bold ' + (r.timerSec===sec ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200' : 'bg-white/5 border-white/10 text-slate-400') + '">' + sec + 's</button>';}).join('')
+              + '</div></div>'
+              + (amHost ? '<div class="flex flex-wrap gap-2"><button onclick="window.BA.toggleAiFill()" class="px-4 py-2 rounded-xl border text-xs font-bold ' + (r.aiFill ? 'bg-blue-500/20 border-blue-400 text-blue-200' : 'bg-white/5 border-white/10 text-slate-400') + '">AI Auto-Bid: ' + (r.aiFill ? 'ON' : 'OFF') + '</button><button onclick="window.BA.exportPDF(\'upcoming\')" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Download Sets PDF</button></div>' : '<button onclick="window.BA.exportPDF(\'upcoming\')" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Download Sets PDF</button>')
+              + '</div>')
+        + '</div></div></section>';
+    }
+
+    function renderArena() {
+      var r = state.room;
+      if (!r) return renderHome();
+      var amHost = isRoomHost(r);
+      var p = r.queue[r.currentIndex] || r.queue[r.queue.length - 1];
+      var myTeam = r.teams.find(function(t) { return t.id === r.myTeamId; });
+      var highestTeam = r.teams.find(function(t) { return t.id === r.highestTeamId; });
+      var nextBid = r.highestTeamId ? r.currentBid + getBidIncrement(r.league, r.currentBid) : (p ? p.base : 0);
+      var pct = Math.max(0, Math.min(100, (r.countdown / r.timerSec) * 100));
+      var msgs = getVisibleMessages(r);
+      var canBid = myTeam && !r.paused && r.highestTeamId !== myTeam.id && myTeam.purse >= nextBid;
+
+      return '<section class="max-w-5xl mx-auto px-3 sm:px-4 py-3 sm:py-4 w-full space-y-3">'
+        // Compact Top Broadcast Bar
+        + '<div class="glass-panel rounded-2xl px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">'
+        + '<div class="flex items-center gap-2 text-xs flex-wrap">'
+        + '<button onclick="window.BA.copyText(\'' + r.code + '\',\'Room code copied!\')" class="font-mono font-bold text-amber-300 hover:underline">' + r.code + '</button>'
+        + '<span id="room-online-count" class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-bold text-[10px]">' + liveOnlineCount + ' online</span>'
+        + '<span class="text-slate-400">' + r.league + ' · Set ' + escapeHtml(p ? p.set : '-') + '</span></div>'
+        + '<div class="flex items-center gap-1.5">'
+        + (amHost ? '<button onclick="window.BA.togglePause()" class="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold ' + (r.paused ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40') + '">' + (r.paused ? '▶ Resume' : '⏸ Pause') + '</button>'
+          + '<button onclick="window.BA.endAuction()" class="px-2.5 sm:px-3 py-1.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold">End</button>' : '')
+        + '<button onclick="window.BA.navigate(\'home\')" class="px-2.5 py-1.5 rounded-lg bg-white/10 text-white text-xs font-bold">Home</button>'
+        + '</div></div>'
+
+        // PLAYER BIDDING STAGE (TOP)
+        + '<div class="glass-card rounded-2xl overflow-hidden">'
+        + '<div class="h-1.5 bg-white/10 w-full"><div id="arena-timer-bar" class="h-full bg-gradient-to-r from-amber-500 to-rose-500 transition-all duration-200" style="width:' + pct + '%"></div></div>'
+        + '<div class="p-4 sm:p-5 space-y-4">'
+        + '<div class="flex items-start justify-between gap-3">'
+        + '<div class="min-w-0">'
+        + '<div class="flex flex-wrap items-center gap-1.5 mb-2">'
+        + '<span class="px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 text-[11px] font-bold">' + escapeHtml(p.role) + '</span>'
+        + '<span class="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-200 text-[11px] font-bold">' + escapeHtml(countryBadgeText(p.country)) + '</span>'
+        + (p.tag ? '<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[11px] font-bold">' + escapeHtml(p.tag) + '</span>' : '')
+        + '</div>'
+        + '<h2 class="font-display text-xl sm:text-3xl font-bold text-white leading-tight break-words">' + escapeHtml(p.name) + '</h2>'
+        + (highestTeam ? '<div class="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/40 bid-pop">' + renderTeamLogo(highestTeam, 22) + '<span class="text-xs font-bold text-emerald-300">Highest: ' + escapeHtml(highestTeam.name) + '</span></div>' : '<div class="mt-2 text-xs text-slate-400">No bids yet — opening at base price</div>')
+        + '</div>'
+        + '<div class="flex items-center gap-2.5 sm:gap-3 shrink-0">'
+        + '<div class="text-right"><div class="text-[10px] font-bold text-slate-400 uppercase">' + (highestTeam ? 'Current Bid' : 'Base Price') + '</div><div class="font-mono text-xl sm:text-3xl font-extrabold text-white">' + formatPrice(r.currentBid) + '</div></div>'
+        + '<div id="arena-countdown-box" class="w-14 h-14 sm:w-16 sm:h-16 rounded-xl border flex flex-col items-center justify-center font-mono font-extrabold text-sm sm:text-lg shrink-0 ' + (r.paused ? 'bg-amber-500/15 border-amber-500/50 text-amber-300' : r.countdown <= 3 ? 'bg-rose-500/20 border-rose-500 text-rose-300' : 'bg-white/5 border-white/15 text-white') + '">' + (r.paused ? 'PAUSED' : r.countdown + 's') + '</div>'
+        + '</div></div>'
+
+        // Mobile-Friendly Purse + Thumb-Ready BID Button + Sets Drawer Button
+        + '<div class="flex flex-wrap sm:flex-nowrap items-center gap-2">'
+        + '<div class="px-3 py-3 rounded-xl bg-black/40 border border-white/10 text-xs shrink-0"><span class="text-slate-400">Purse: </span><span class="font-mono font-bold text-emerald-400">' + (myTeam ? formatPrice(myTeam.purse) : 'SPECTATOR') + '</span></div>'
+        + '<button ' + (canBid ? '' : 'disabled') + ' onclick="window.BA.placeBid(\'' + (myTeam ? myTeam.id : '') + '\',false)" class="flex-1 min-w-[160px] min-h-[48px] py-3 rounded-xl font-bold text-sm sm:text-base transition ' + (canBid ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-lg active:scale-[0.98]' : 'bg-white/10 text-slate-500 cursor-not-allowed') + '">' + (myTeam ? (r.highestTeamId === myTeam.id ? 'YOUR BID IS HIGHEST' : 'BID ' + formatPrice(nextBid)) : 'SPECTATING') + '</button>'
+        + '<button onclick="window.BA.openSetsModal()" title="Upcoming Sets & PDF" class="w-12 h-12 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-white font-bold text-lg shrink-0">☰</button>'
+        + '</div></div></div>'
+
+        // STACKED BOTTOM PANEL (ACTIVITY & CHAT / SQUAD / TEAMS / SETTINGS)
+        + '<div class="glass-panel rounded-2xl overflow-hidden">'
+        + '<div class="flex border-b border-white/10 bg-black/25 overflow-x-auto no-scrollbar">'
+        + [['activity','Activity & Chat'],['squad','Squad (' + (myTeam ? myTeam.squad.length : 0) + ')'],['teams','Teams (' + r.teams.length + ')'],['settings','Settings']].map(function(tb) {
+            var act = state.arenaTab === tb[0];
+            return '<button onclick="window.BA.setArenaTab(\'' + tb[0] + '\')" class="flex-1 min-w-[96px] py-3 px-2 text-xs sm:text-sm font-bold whitespace-nowrap transition ' + (act ? 'bg-amber-500/15 text-amber-300 border-b-2 border-amber-400' : 'text-slate-400 hover:text-white') + '">' + tb[1] + '</button>';
+          }).join('')
+        + '</div>'
+        + '<div class="p-3.5 sm:p-4">'
+        + (state.arenaTab === 'activity'
+            ? '<div class="space-y-1.5 max-h-60 overflow-y-auto mb-3 pr-1">' + renderMsgListHTML(msgs) + '</div>'
+              + '<div class="flex gap-2"><input id="arena-chat-inp" onkeydown="if(event.key===\'Enter\')window.BA.sendChatMessage(\'arena-chat-inp\')" type="text" placeholder="Send a message..." class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/10 text-base sm:text-sm text-white focus:outline-none focus:border-amber-400" /><button onclick="window.BA.sendChatMessage(\'arena-chat-inp\')" class="px-4 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs shrink-0">Send</button></div>'
+          : state.arenaTab === 'squad'
+            ? (myTeam && myTeam.squad.length ? '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto">' + myTeam.squad.map(function(sp){return '<div class="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-2 text-xs"><div class="min-w-0"><div class="font-bold text-white truncate">' + escapeHtml(sp.name) + '</div><div class="text-slate-400">' + escapeHtml(sp.role) + ' · ' + escapeHtml(countryBadgeText(sp.country)) + '</div></div><div class="font-mono font-bold text-emerald-400 shrink-0">' + (sp.price ? formatPrice(sp.price) : escapeHtml(sp.tag || '—')) + '</div></div>';}).join('') + '</div>' : '<div class="text-center py-6 text-slate-400 text-xs">No players in your squad yet.</div>')
+          : state.arenaTab === 'teams'
+            ? '<div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">' + r.teams.map(function(t){return '<button onclick="window.BA.openSquadModal(\'' + t.id + '\')" class="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 flex items-center justify-between gap-2 text-left">' + '<div class="flex items-center gap-2 min-w-0">' + renderTeamLogo(t, 34) + '<div class="min-w-0"><div class="text-xs font-bold text-white truncate">' + escapeHtml(t.name) + '</div><div class="text-[10px] text-slate-400">' + t.squad.length + ' players</div></div></div><div class="text-xs font-mono font-bold text-emerald-400 shrink-0">' + formatPrice(t.purse) + '</div></button>';}).join('') + '</div>'
+          : '<div class="space-y-3"><div><div class="text-xs font-bold text-slate-300 mb-2">Bid Timer ' + (amHost ? '' : '(Host Only)') + '</div><div class="flex flex-wrap gap-2">' + [5,7,10,15].map(function(sec){return '<button ' + (amHost ? '' : 'disabled') + ' onclick="window.BA.updateRoomTimer(' + sec + ')" class="px-3 py-1.5 rounded-lg border text-xs font-bold ' + (r.timerSec===sec ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200' : 'bg-white/5 border-white/10 text-slate-400') + '">' + sec + 's</button>';}).join('') + '</div></div>'
+              + (amHost ? '<div><button onclick="window.BA.toggleAiFill()" class="px-3.5 py-1.5 rounded-lg border text-xs font-bold ' + (r.aiFill ? 'bg-blue-500/20 border-blue-400 text-blue-200' : 'bg-white/5 border-white/10 text-slate-400') + '">AI Auto-Bid Empty Teams: ' + (r.aiFill ? 'ON' : 'OFF') + '</button></div>' : '')
+              + '<div class="flex flex-wrap gap-2"><button onclick="window.BA.exportPDF(\'upcoming\')" class="px-3 py-2 rounded-xl bg-amber-500/20 text-amber-200 border border-amber-500/30 text-xs font-bold">PDF: Upcoming</button><button onclick="window.BA.exportPDF(\'sold\')" class="px-3 py-2 rounded-xl bg-emerald-500/20 text-emerald-200 border border-emerald-500/30 text-xs font-bold">PDF: Sold</button><button onclick="window.BA.exportPDF(\'unsold\')" class="px-3 py-2 rounded-xl bg-rose-500/20 text-rose-200 border border-rose-500/30 text-xs font-bold">PDF: Unsold</button></div></div>')
+        + '</div></div></section>';
+    }
+
+    function renderSummary() {
+      var r = state.room;
+      if (!r) return renderHome();
+      return '<section class="max-w-5xl mx-auto px-3.5 sm:px-4 py-8 w-full space-y-5">'
+        + '<div class="glass-card rounded-2xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-3">'
+        + '<div><h2 class="font-display text-xl sm:text-2xl font-bold text-white">Auction Complete — ' + r.league + ' (' + modeLabel(r.mode) + ')</h2><p class="text-xs text-slate-400 mt-1">Room ' + r.code + ' · Download final Bid Arena PDFs or inspect any franchise squad below.</p></div>'
+        + '<div class="flex flex-wrap gap-2"><button onclick="window.BA.exportPDF(\'sold\')" class="px-3.5 py-2 rounded-xl bg-emerald-500 text-slate-950 text-xs font-bold">Download Sold PDF</button><button onclick="window.BA.exportPDF(\'all\')" class="px-3.5 py-2 rounded-xl bg-white/10 text-white text-xs font-bold">Full PDF</button><button onclick="window.BA.navigate(\'home\')" class="px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold">New Room</button></div></div>'
+        + '<div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">'
+        + r.teams.map(function(t) {
+            return '<button onclick="window.BA.openSquadModal(\'' + t.id + '\')" class="glass-panel rounded-2xl p-4 flex items-center justify-between gap-3 text-left hover:border-white/25 transition">'
+              + '<div class="flex items-center gap-3 min-w-0">' + renderTeamLogo(t, 44) + '<div class="min-w-0"><div class="font-bold text-sm text-white truncate">' + escapeHtml(t.name) + '</div><div class="text-xs text-slate-400">' + t.squad.length + ' players</div></div></div>'
+              + '<div class="text-xs font-mono font-bold text-emerald-400 shrink-0">' + formatPrice(t.purse) + '</div></button>';
+          }).join('')
+        + '</div></section>';
+    }
+
+    function renderMsgListHTML(msgs) {
+      if (!msgs || !msgs.length) return '<div class="text-xs text-slate-500 py-3">No messages yet.</div>';
+      return msgs.map(function(m) {
+        if (m.type === 'host') {
+          return '<div class="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs font-semibold flex items-center justify-between gap-2"><span>' + escapeHtml(m.text) + '</span><span class="text-[10px] text-amber-300/70 shrink-0">' + m.time + '</span></div>';
+        }
+        if (m.type === 'bid') {
+          return '<div class="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs font-bold flex items-center justify-between gap-2"><span>' + escapeHtml(m.text) + '</span><span class="text-[10px] text-emerald-300/70 shrink-0">' + m.time + '</span></div>';
+        }
+        return '<div class="px-2.5 py-1.5 text-xs text-slate-300 flex items-center justify-between gap-2"><span>• ' + escapeHtml(m.text) + '</span><span class="text-[10px] text-slate-500 shrink-0">' + m.time + '</span></div>';
+      }).join('');
+    }
+
+    /* =========================================================================
+       15. MASTER RENDER & PUBLIC API (window.BA)
+       ========================================================================= */
+    function render() {
+      var mainEl = document.getElementById('app-main');
+      if (!mainEl) return;
+      syncHeaderUI();
+      if (state.view === 'home') mainEl.innerHTML = renderHome();
+      else if (state.view === 'teams') mainEl.innerHTML = renderTeamsDirectory();
+      else if (state.view === 'rooms') mainEl.innerHTML = renderLiveRooms();
+      else if (state.view === 'rules') mainEl.innerHTML = renderInfoPage('rules');
+      else if (state.view === 'privacy') mainEl.innerHTML = renderInfoPage('privacy');
+      else if (state.view === 'terms') mainEl.innerHTML = renderInfoPage('terms');
+      else if (state.view === 'lobby') mainEl.innerHTML = renderLobby();
+      else if (state.view === 'arena') mainEl.innerHTML = renderArena();
+      else if (state.view === 'summary') mainEl.innerHTML = renderSummary();
+      else mainEl.innerHTML = renderHome();
+      verifyLogosAfterRender();
+    }
+
+    window.BA = {
+      navigate: navigate,
+      switchLeague: switchLeague,
+      toggleMobileMenu: toggleMobileMenu,
+      setHomeTab: function(t) { state.homeTab = t; state.createStep = 1; render(); },
+      updateDraft: function(k, v, re) { state.createDraft[k] = v; if (re) render(); },
+      goCreateStep2: function() {
+        if (!state.createDraft.name.trim()) { showToast('Please enter your display name.', 'red'); return; }
+        state.createStep = 2; render();
+      },
+      goCreateStep1: function() { state.createStep = 1; render(); },
+      setJoinField: function(k, v) { if (k === 'name') state.joinNameInput = v; else state.joinCodeInput = v; },
+      createRoom: createRoom,
+      joinRoomByCode: joinRoomByCode,
+      fetchLiveRooms: fetchLiveRooms,
+      clearRecent: function() { StorageManager.clearRecent(); showToast('Cleared recent rooms.', 'blue'); render(); },
+      selectTeamInLobby: selectTeamInLobby,
+      setLobbyTab: function(t) { state.lobbyTab = t; render(); },
+      setArenaTab: function(t) { state.arenaTab = t; render(); },
+      fillEmptyWithAI: fillEmptyWithAI,
+      toggleAiFill: toggleAiFill,
+      updateRoomTimer: updateRoomTimer,
+      startAuction: startAuction,
+      togglePause: togglePause,
+      endAuction: endAuction,
+      placeBid: placeBid,
+      sendChatMessage: sendChatMessage,
+      openSetsModal: openSetsModal,
+      setSetsSearch: setSetsSearch,
+      openSquadModal: openSquadModal,
+      closeModal: closeModal,
+      exportPDF: exportPDF,
+      copyText: copyText
+    };
+    window.PAG = window.BA;
+
+    /* Modal backdrop click close */
+    ['sets-modal', 'squad-modal'].forEach(function(id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener('click', function(e) { if (e.target === el) closeModal(id); });
+    });
+
+    /* Bootstrap + Direct Invite Link (?room=CODE) Support */
+    try {
+      StorageManager.cleanup();
+      cleanupExpiredCloudRooms();
+      startPhotoRotation();
+
+      var urlParams = new URLSearchParams(window.location.search || '');
+      var inviteCode = urlParams.get('room');
+      if (inviteCode && inviteCode.trim()) {
+        state.homeTab = 'join';
+        state.joinCodeInput = inviteCode.trim().toUpperCase();
+        showToast('Invite link detected for room ' + state.joinCodeInput + ' — enter your name and click Join!', 'blue');
+      }
+
+      render();
+    } catch (err) {
+      var mainEl = document.getElementById('app-main');
+      if (mainEl) {
+        mainEl.innerHTML = '<div class="max-w-xl mx-auto my-12 p-6 rounded-2xl bg-rose-950/80 border border-rose-500/40 text-rose-100 text-sm"><div class="font-bold mb-1">Initialization Error</div><div class="font-mono text-xs">' + escapeHtml(err && err.message ? err.message : err) + '</div></div>';
+      }
+    }
+  })();
+  </script>
+</body>
+</html>
